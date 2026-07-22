@@ -75,6 +75,9 @@ for k,v in d.items():
   echo "[n-rollout-runner] 已从 settings.json 加载 ANTHROPIC env" >&2
 fi
 
+# 防止 claude -p 后台任务 600s 超时杀掉 workflow
+export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=0
+
 # ---------------------------------------------------------------------------
 # 生成输出目录
 # ---------------------------------------------------------------------------
@@ -199,6 +202,7 @@ for i in $(seq 1 "$N"); do
 
   echo "[n-rollout-runner] 启动 workflow (预计 1-2 小时)... pid=$$" >&2
 
+  RUN_EXIT_CODE=0
   RUN_STATUS="DONE"
   timeout "$RUN_TIMEOUT_SEC" bash "$TMP_SCRIPT" "$QUESTION" "$REQUIREMENT_DOC" \
     > "$STDOUT_FILE" 2> "$STDERR_FILE" || RUN_EXIT_CODE=$?
@@ -233,17 +237,22 @@ for i in $(seq 1 "$N"); do
       RESULT_JSON=$(echo "$STDOUT_CONTENT" | python3 -c "
 import sys, json
 text = sys.stdin.read()
-# 找最后一个完整 JSON 对象
-start = text.rfind('{\"status\"')
-if start == -1:
-    start = text.rfind('{\"')
-if start == -1:
-    sys.exit(1)
-try:
-    obj = json.loads(text[start:])
-    json.dump(obj, sys.stdout)
-except:
-    sys.exit(1)
+# 从左到右找第一个可解析的完整 JSON 对象（以 {\"status\" 开头）
+pos = 0
+while True:
+    start = text.find('{\"status\"', pos)
+    if start == -1:
+        start = text.find('{\"', pos)
+        if start == -1:
+            sys.exit(1)
+    try:
+        decoder = json.JSONDecoder()
+        obj, end = decoder.raw_decode(text[start:])
+        json.dump(obj, sys.stdout)
+        sys.exit(0)
+    except json.JSONDecodeError:
+        pos = start + 1
+        continue
 " 2>/dev/null || echo "")
 
       if [ -n "$RESULT_JSON" ]; then
