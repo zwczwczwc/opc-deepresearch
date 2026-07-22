@@ -175,11 +175,11 @@ def check_same_condition(timestamps: list[str], window_days: int = 7) -> tuple[b
     if delta <= timedelta(days=window_days):
         hours = delta.total_seconds() / 3600
         if hours < 1:
-            note = f"所有运行在 {delta.total_seconds()/60:.0f} 分钟内完成，{window_days} 天窗口内同条件"
+            note = f"所有运行在 {delta.total_seconds()/60:.0f} 分钟内启动，{window_days} 天窗口内同条件"
         elif hours < 24:
-            note = f"所有运行在 {hours:.1f} 小时内完成，{window_days} 天窗口内同条件"
+            note = f"所有运行在 {hours:.1f} 小时内启动，{window_days} 天窗口内同条件"
         else:
-            note = f"所有运行在 {delta.days} 天内完成，{window_days} 天窗口内同条件"
+            note = f"所有运行在 {delta.days} 天内启动，{window_days} 天窗口内同条件"
         return (True, note)
     else:
         return (False, f"跨时间运行（{delta.days} 天超出 {window_days} 天窗口），分数变化可能受外部因素影响，需配合 P0-C2 变化溯源")
@@ -246,6 +246,14 @@ def compute_stats(score_files: list[str], manifest: dict, confidence: float = 0.
     """
 
     # 收集分数
+    # 从 manifest 建 runId→startTime 映射（运行时间，非评分时间）
+    run_start_times = {}
+    for run in manifest.get("runs", []):
+        rid = run.get("runId", "")
+        st = run.get("startTime", "")
+        if rid and st:
+            run_start_times[rid] = st
+
     dimension_scores: dict[str, list[float]] = {key: [] for key in DIMENSION_KEYS}
     total_scores: list[float] = []
     run_ids: list[str] = []
@@ -282,7 +290,9 @@ def compute_stats(score_files: list[str], manifest: dict, confidence: float = 0.
                         val = val.get("score", 0)
                     dimension_scores[key].append(float(val))
             run_ids.append(data.get("runId", ""))
-            timestamps.append(data.get("scoredAt", ""))
+            # 优先用 manifest 的 startTime（运行时间），fallback 到 scoredAt
+            run_id = data.get("runId", "")
+            timestamps.append(run_start_times.get(run_id, data.get("scoredAt", "")))
             n_success += 1
         else:
             n_failed += 1
