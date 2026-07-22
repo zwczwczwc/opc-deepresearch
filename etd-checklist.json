@@ -1,0 +1,133 @@
+{
+  "framework": "GRADE EtD-inspired (de-medicalized)",
+  "source": "BMJ 2016;353:i2016 (DOI:10.1136/bmj.i2016), adapted for consulting scenarios",
+  "note": "Inspired by GRADE EtD, not GRADE-compatible. Clinical evidence rating replaced with general source reliability rating.",
+  "criteria": [
+    {
+      "id": 1,
+      "name": "问题优先级",
+      "original_medical": "Problem priority",
+      "consulting_adaptation": "战略重要性 + 紧迫性",
+      "question": "该决策对客户的战略价值如何？紧迫程度如何？",
+      "scale": "high/medium/low",
+      "required": true
+    },
+    {
+      "id": 2,
+      "name": "期望正面影响",
+      "original_medical": "Desirable effects (therapeutic effect)",
+      "consulting_adaptation": "期望收益/机会/价值创造",
+      "question": "采纳该方案能带来什么正面影响？影响幅度多大？",
+      "scale": "large/moderate/small",
+      "required": true
+    },
+    {
+      "id": 3,
+      "name": "风险与机会成本",
+      "original_medical": "Undesirable effects (adverse effects)",
+      "consulting_adaptation": "风险 + 机会成本（选 A 放弃 B 的代价）",
+      "question": "该方案有什么风险？放弃其他方案的机会成本多大？",
+      "scale": "large/moderate/small",
+      "required": true
+    },
+    {
+      "id": 4,
+      "name": "证据质量",
+      "original_medical": "Certainty of evidence (GRADE 4-level: RCT high/observational low)",
+      "consulting_adaptation": "通用信息源可靠性分级（替代 GRADE 临床证据评级）",
+      "question": "支持该方案的研究发现证据质量如何？",
+      "scale": "high/moderate/low/very-low",
+      "reliability_rating": {
+        "high": "多源交叉验证 + 权威机构(WHO/Gartner/IEEE) + 近期数据 + 可查证",
+        "moderate": "2+ 独立来源 + 较权威 + 较近期",
+        "low": "单一来源 或 个人观点 或 过时数据",
+        "very-low": "不可查证(观点/预测) 或 单一非权威来源"
+      },
+      "required": true
+    },
+    {
+      "id": 5,
+      "name": "利益相关方偏好",
+      "original_medical": "Values and preferences (patient variability)",
+      "consulting_adaptation": "用户/客户/市场的偏好与变异度",
+      "question": "利益相关方对该方案的接受度如何？偏好变异度大吗？",
+      "scale": "consistent/variable/uncertain",
+      "required": true
+    },
+    {
+      "id": 6,
+      "name": "利弊权衡",
+      "original_medical": "Balance of effects",
+      "consulting_adaptation": "利弊权衡（保留）",
+      "question": "综合权衡，获益是否大于风险与机会成本？",
+      "scale": "favors-intervention/favors-comparison/uncertain",
+      "required": true
+    },
+    {
+      "id": 7,
+      "name": "资源需求",
+      "original_medical": "Resources required",
+      "consulting_adaptation": "资源需求（预算/人力/时间）",
+      "question": "实施该方案需要多少预算、人力、时间？",
+      "scale": "large-costs/moderate-costs/small-costs",
+      "required": true
+    },
+    {
+      "id": 8,
+      "name": "资源估算可靠性",
+      "original_medical": "Certainty of evidence on resources",
+      "consulting_adaptation": "资源估算的可靠性（跟随准则4改造）",
+      "question": "资源估算的证据质量如何？",
+      "scale": "high/moderate/low/very-low",
+      "required": false
+    },
+    {
+      "id": 9,
+      "name": "成本效益",
+      "original_medical": "Cost-effectiveness",
+      "consulting_adaptation": "成本效益（ROI/NPV）",
+      "question": "该方案的成本效益如何？ROI/NPV 是否合理？",
+      "scale": "favorable/uncertain/unfavorable",
+      "required": true
+    },
+    {
+      "id": 10,
+      "name": "公平性与伦理",
+      "original_medical": "Health equity",
+      "consulting_adaptation": "公平性/伦理影响（从健康公平扩展为组织/社会公平与伦理）。设为可选：商业咨询中并非所有任务涉及（如纯技术选型），但涉及社会影响/公共政策/组织变革的任务应强制评估",
+      "question": "该方案对组织/社会公平与伦理有什么影响？",
+      "scale": "positive/neutral/negative",
+      "required": false
+    },
+    {
+      "id": 11,
+      "name": "可接受性",
+      "original_medical": "Acceptability",
+      "consulting_adaptation": "可接受性（利益相关方接受度）",
+      "question": "利益相关方是否接受该方案？",
+      "scale": "acceptable/uncertain/unacceptable",
+      "required": true
+    },
+    {
+      "id": 12,
+      "name": "可行性与实施考量",
+      "original_medical": "Feasibility",
+      "consulting_adaptation": "可行性 + 实施考量（新增监控与评估计划）",
+      "question": "该方案是否可以实施？监控与评估计划是什么？",
+      "scale": "feasible/uncertain/not-feasible",
+      "monitoring_plan_required": true,
+      "required": true
+    }
+  ],
+  "output_format": {
+    "recommendation_strength": "strong/conditional/weak",
+    "confidence": "high/moderate/low",
+    "conditions_and_assumptions": "string (关键假设 + 条件变化时的调整建议)",
+    "alternatives": "array (备选方案 + 为何不选)"
+  },
+  "task_type_routing": {
+    "L1": "纯知识综合型(知识综述/趋势预测) - 跳过 Stage 5",
+    "L2": "评估+建议型(市场调研/可行性/竞品/DD/技术选型) - 完整 Stage 5",
+    "L3": "纯决策型(战略规划) - 完整 Stage 5(输入是客户已有情报)"
+  }
+}

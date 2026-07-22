@@ -1,0 +1,91 @@
+{
+  "meta": {
+    "version": "v1.0",
+    "description": "OPC Stage 3 reviewer 检查清单，定义每个 reviewer 的检查维度",
+    "sources": ["OPC 原有", "hyper research 4 批评家"],
+    "usage": "reviewer prompt 引用此文件，按 dimensions 逐项检查",
+    "extensibility": "新增检查维度只需在此文件添加，无需修改 reviewer prompt"
+  },
+  "reviewers": {
+    "rw-qr1": {
+      "role": "Blue Team 验证视角",
+      "dimensions": [
+        {
+          "name": "fact-check",
+          "description": "事实核查：关键数据点交叉验证",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "logic-validation",
+          "description": "逻辑验证：论证链完整性（断言→理由→证据）",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "structure-review",
+          "description": "结构审查：金字塔结构完整性",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "fidelity-check",
+          "description": "忠实度核查：报告是否忠实转述上游产出",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "instruction-coverage",
+          "description": "指令遵循：报告是否覆盖 research-plan.json 的所有原子项（sub_questions/entities/required_formats/required_sections）",
+          "source": "hyper research instruction-critic"
+        },
+        {
+          "name": "width-coverage",
+          "description": "覆盖检查：报告是否遗漏了 Issue Tree 中的某个分支或子课题",
+          "source": "hyper research width-critic"
+        }
+      ]
+    },
+    "rw-da": {
+      "role": "Devil's Advocate 反对视角",
+      "dimensions": [
+        {
+          "name": "assumption-challenge",
+          "description": "假设挑战：挑战报告的核心假设",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "counter-evidence",
+          "description": "反证搜索：搜索反对证据",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "fatal-flaw",
+          "description": "致命缺陷：识别逻辑断裂或数据造假",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "dialectic-check",
+          "description": "反证遗漏：报告是否遗漏或曲解了重要的反方观点？是否存在被忽略的反对证据？",
+          "source": "hyper research dialectic-critic"
+        }
+      ]
+    },
+    "rw-premortem": {
+      "role": "Pre-mortem 事前验尸视角",
+      "dimensions": [
+        {
+          "name": "failure-scenario",
+          "description": "失败场景：假设报告建议已实施并失败，倒推失败原因",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "edge-case",
+          "description": "边界情况：识别极端场景和黑天鹅",
+          "source": "OPC 原有"
+        },
+        {
+          "name": "depth-check",
+          "description": "深度检查：报告中哪些位置的分析是浅层的？中期笔记可以填补哪些深度缺口？每个发现的分析深度是否足够（rate confidence 1-5）？",
+          "source": "hyper research depth-critic"
+        }
+      ]
+    }
+  }
+}

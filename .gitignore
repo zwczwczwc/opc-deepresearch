@@ -1,0 +1,27 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# Node
+node_modules/
+
+# Backups
+*.bak
+*.bak.*
+
+# Nested independent git repos (version-controlled separately)
+engines/dzhng/src/
+
+# Runtime outputs
+outputs/
+
+# Environment / secrets
+.env
+.env.*
+
+# OS
+.DS_Store
+
+# Reports (runtime artifacts, not source)
+reports/
