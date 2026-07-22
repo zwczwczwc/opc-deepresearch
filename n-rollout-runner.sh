@@ -61,6 +61,21 @@ if [ ! -f "$BENCHMARK" ]; then
 fi
 
 # ---------------------------------------------------------------------------
+# 从 settings.json 加载 ANTHROPIC env（确保 claude -p 子进程能认证）
+# Bash 工具的 shell 不继承 Claude Code 应用层的 env 配置，需手动加载
+# ---------------------------------------------------------------------------
+if [ -z "$ANTHROPIC_API_KEY" ] && [ -f "$HOME/.claude/settings.json" ]; then
+  eval "$(python3 -c "
+import json
+d = json.load(open('$HOME/.claude/settings.json')).get('env', {})
+for k,v in d.items():
+    if 'ANTHROPIC' in k or 'PROXY' in k or k in ['NO_PROXY','no_proxy']:
+        print(f'export {k}={repr(v)}')
+" 2>/dev/null)" 2>/dev/null || true
+  echo "[n-rollout-runner] 已从 settings.json 加载 ANTHROPIC env" >&2
+fi
+
+# ---------------------------------------------------------------------------
 # 生成输出目录
 # ---------------------------------------------------------------------------
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
