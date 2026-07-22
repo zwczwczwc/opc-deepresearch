@@ -170,7 +170,7 @@ for i in $(seq 1 "$N"); do
   echo "[n-rollout-runner] === 运行 $i / $N ===" >&2
   echo "============================================================" >&2
 
-  RUN_ID="opc-dr-n-rollout-${N}-${i}"
+  RUN_ID="opc-dr-n-rollout-${N}-${i}-${TIMESTAMP}"
   RUN_DIR="$OUTPUT_DIR/run-$i"
   mkdir -p "$RUN_DIR"
 
