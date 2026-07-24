@@ -1,7 +1,9 @@
 # OPC DeepResearch 优化 — Resume Guide
 
 **用途**：上下文压缩后的恢复指南。压缩后用此文档恢复上下文。
-**最后更新**：2026-07-23
+**最后更新**：2026-07-24
+**当前分支**：`feat/dag-pipeline`（DAG 化开发分支，从 master 8d93de5 切出）
+**GitHub**：https://github.com/zwczwczwc/opc-deepresearch（public，gh cli 认证 zwczwczwc）
 
 ---
 
@@ -38,11 +40,31 @@
 - B 阶段对抗讨论（SKILL.md 改造方案/风险/一致性）→ 5 项 Leader 裁决
 - **方向偏离发现**（关键）：全程做结构层优化，未触及内容层
 
+**阶段 K：内容层 P0 系统修复**（本会话，**已完成+验收 PASS**）
+- 第一性原理：方向偏离修正——从结构层转向内容层（证据强度/推理严谨性/数据准确性/覆盖全面性）
+- 4 维度内容层评估（4 agent 并行：business-analyst×2 + adversarial-debater + planner）
+- 发现 3 个 P0 系统问题 + SGLang PyPI 125x 低估（亲自 pypistats 验证 150M）
+- SYS-1 质量门控响应：quality-gate.py gate_status+exit+--fail-on（grade=F 阻断交付）
+- SYS-2 结构化引用：[Sn] 双重标记 + cite_checker 解析 Appendix D（total_pairs 0→33）
+- SYS-3 生态指标刷新：workflow.js fetchEcosystemMetrics（agent+curl 模式，fetch 沙箱不可用已验证）
+- 中文句号分割 bug 修复：_SENTENCE_SPLIT_RE 加 。！？（既有 bug，影响门控对中文报告）
+- SYS-2 集成 bug 修复（方案 A2）：[Sn] 在 Appendix D 有对应行即判 supported-mechanical
+- 验证：单元测试 35/35 + E2E（21 agents）gate_status=PASS 89.1 B
+- 改动：quality-gate.py / workflow.js / SKILL.md（纳入仓库）/ test_quality_gate.py / test/unit-test.js
+- commit 8d93de5 已 push GitHub
+
+**阶段 L：第一截断 DAG 化规划**（当前，**规划中**）
+- 用户目标：作为开源项目，第一性原理导出需求下，用明确 DAG 完成整个顾问流程
+- 后续阶段规划：调研固化多个 agent，Leader 组织团队（agent swarm 思路）
+- 现状盘点：Stage 2/3b/5 已 DAG 化，Stage 0/1/3/3c/4 依赖 Leader 手动编排
+- 待决策：Stage 1/3 对抗辩论 DAG 化（teammate→Workflow parallel+pipeline）+ 开源运行时依赖（CC CLI）
+- 任务 T1-T7（见第八节），当前在 feat/dag-pipeline 分支
+
 ---
 
-## 二、第一性原理方向偏离发现（关键，待解决）
+## 二、第一性原理方向偏离发现（已修正）
 
-### 偏离分析
+### 偏离分析（阶段 J 发现，阶段 K 修正）
 
 | 用户需求 | 实际做的 | 偏离 |
 |---------|---------|------|
@@ -197,35 +219,56 @@
 
 ## 八、待解决问题（按第一性原理优先级）
 
-### P0 内容层优化（方向偏离修正，最高优先级）
-- **问题**：全程做结构层优化，未触及内容层（证据强度/推理严谨性/数据准确性/覆盖全面性）
-- **待决策**：选项 1（先评估内容层）/ 选项 2（结构固化后单独评估）/ 选项 3（并行）
-- **Leader 推荐**：选项 1——顾问价值核心是内容质量，结构是载体
+### P0 第一截断 DAG 化（当前最高优先级，feat/dag-pipeline 分支）
+开源项目目标：用明确 DAG 完成整个顾问流程。现状 Stage 2/3b/5 已 DAG 化，Stage 0/1/3/3c/4 依赖 Leader 手动。
 
-### P1 结构层固化（B 阶段，待方向确认后实施）
-- SKILL.md 改造（3.5h，5 项 Leader 裁决已验证）
-- workflow.js RW_PROMPT 加提示行
-- E2E 验证
+**待决策**（确认后推进）：
+- 决策 1：Stage 1/3 对抗辩论 DAG 化——选项 A（teammate→Workflow parallel+pipeline，推荐）/ 选项 B（保留 teammate 依赖 CC 运行时）
+- 决策 2：开源运行时依赖——选项 A（依赖 CC CLI，推荐）/ 选项 B（独立 agent 调度）
 
-### P2 第二阶段可重复性（暂缓）
+**任务 T1-T7**（决策 A/A 下）：
+| # | 任务 | 类型 |
+|---|------|------|
+| T1 | Stage 1 SL 对抗 DAG 化（teammate→Workflow parallel 3 视角 + pipeline 交叉验证） | 核心改造 |
+| T2 | Stage 3 RW 对抗 DAG 化（QR1/DA/Pre-mortem parallel + pipeline 裁决） | 核心改造 |
+| T3 | Stage 3c 修补 DAG 化（gate_status 驱动返工条件） | 核心改造 |
+| T4 | 端到端 DAG 入口（串联 Stage 0→5，输入问题输出报告） | 集成 |
+| T5 | Stage 0 非交互模式（传 research-plan.json 跳过反问） | 增强 |
+| T6 | 开源就绪（requirements.txt/package.json/Dockerfile/示例/README） | 工程 |
+| T7 | 端到端验证（示例课题跑完整 DAG 可复现） | 验收 |
+
+**不做项**（第一截断边界）：agent swarm（后续阶段）/ 独立 agent 调度 / P1 内容层系统问题 / Stage 0 完全自动化
+
+### P1 内容层系统问题（阶段 K 评估发现，待后续）
+- SYS-4 评分体系伪精确性（DS/RA 评分无锚点/无信度）
+- SYS-5 反证装饰化（修补在框架内加注，非挑战框架）
+- SYS-6 成本维度覆盖不对称（Stage 1 无维度覆盖矩阵）
+- SYS-7 性能数据无原始来源快照（RA 抓取不保存快照）
+
+### P2 结构层固化（阶段 J 方案，待内容层后）
+- SKILL.md 改造（11 项变更 + B 阶段 3.5h，5 项 Leader 裁决已验证）
+- 注意：结构层优化，非内容层
+
+### P3 第二阶段可重复性（暂缓）
 - P0-F 输入快照机制 + P0-C2 跨时间变化溯源
 - 准入条件：真实 N-rollout 验证 + OPC 跨时间运行需求
 
-### P3 其他
-- L3 E2E 验证（顾问最高价值场景，Stage 5 在 L3 有效性未知）
-- 持续运转机制（依赖 paperclip 平台）
-- ST-1 教学性任务 / STORM-b4 替代方案
+### P4 其他
+- L3 E2E 验证 / 持续运转机制（依赖 paperclip）/ ST-1 教学性任务
+- planner agent MCP 可用性排查（影响所有 web 验证 agent）
 
 ---
 
 ## 九、压缩后恢复指引
 
-1. 读本文件恢复上下文（重点：第二节方向偏离发现 + 第八节待解决问题）
-2. 读 SKILL.md 确认当前架构：`/home/claude/.claude/skills/opc-deepresearch/SKILL.md`
-3. 读记忆文件（leader-must-review + reproducibility-two-layers + optimization-principles）
-4. **关键决策点**：内容层优化 vs 结构层固化方向选择（第二节 + 第八节 P0）
-5. 如需了解阶段 J 讨论细节，读 /tmp/shared/opc-deepresearch/ 下 4 个讨论目录
-6. 遵循 CLAUDE.md 规则（委托优先/模型分层/Goal Judge/讨论不执行/**Leader 必须 review agent 产出**）
+1. **确认分支**：`git branch --show-current` 应为 `feat/dag-pipeline`（DAG 开发分支）
+2. 读本文件恢复上下文（重点：第一节阶段 K/L + 第八节 P0 DAG 任务）
+3. 读 SKILL.md 确认当前架构：`/home/Projecrt/opc-deepresearch/SKILL.md`（已纳入仓库）
+4. 读记忆文件（leader-must-review + reproducibility-two-layers + optimization-principles）
+5. **关键决策点**：DAG 化决策 1/2（第八节 P0）——Stage 1/3 对抗辩论 DAG 化方式 + 开源运行时依赖
+6. GitHub 仓库：https://github.com/zwczwczwc/opc-deepresearch（gh cli 已认证 zwczwczwc）
+7. 阶段 K 产出在 /tmp/shared/opc-deepresearch/content-layer-evaluation/（4 维度评估 + Goal Judge）
+8. 遵循 CLAUDE.md 规则（委托优先/模型分层/Goal Judge/讨论不执行/**Leader 必须 review agent 产出**）
 
 ---
 
@@ -235,8 +278,9 @@
 - prompt 调研 v1/v2：scout 两次编造，没 review 就设计方案
 - 阶段 J：2 次声称"Leader review 完成"但只读片段就裁决（A 阶段 + B 阶段）
 - 阶段 I：用户要"综述"错给"决策建议"——内容定位未对齐用户需求
-- **核心**：review 不是可选步骤；委托是手段，验收才是目的；方向偏离比执行偏差危害更大
+- 阶段 K：验证 agent 说中文句号不识别是"设计行为"——Leader 查证是真实 bug（_SENTENCE_SPLIT_RE 只匹配英文）；SYS-2 集成 bug（RW 产出正确但 total_pairs=0）需查证根因非照单全收
+- **核心**：review 不是可选步骤；委托是手段，验收才是目的；方向偏离比执行偏差危害更大；否定性结论必须查证根因
 
 ---
 
-*本指南基于第一性原理，核心待解决：内容层优化 vs 结构层固化方向选择*
+*本指南基于第一性原理。阶段 K 内容层 P0 修复已完成验收，当前阶段 L 第一截断 DAG 化（feat/dag-pipeline 分支），核心待决策：Stage 1/3 对抗 DAG 化方式 + 开源运行时依赖*
