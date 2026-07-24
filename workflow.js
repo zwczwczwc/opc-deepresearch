@@ -797,6 +797,7 @@ const RA_BRANCH_PROMPT = `# Subagent 任务：单 MECE 分支独立研究（RA B
 
 具体工作：
 1. 阅读该分支的 Issue Tree 信息和本分支多路引擎调研报告（**必须用 Read 工具读取各引擎报告的完整 md 文件**），**置信度加权交叉验证多路引擎报告**：标注多路引擎结论一致的发现（高置信）、存在分歧的发现（标注分歧点+待 Leader 裁决）、仅单路引擎提及的发现（低置信待验证）。单路引擎（strategy=single）时标注'单路调研，缺交叉验证'
+1.5 **【SYS-3 新增】生态指标优先使用**：如果上下文中有"生态指标实时数据"块（含 GitHub Stars / PyPI 下载量 / Docker Hub pulls / 贡献者数量），必须优先使用这些数据。这些数据是 workflow.js 在本次运行中实时从权威 API 采集的。引擎报告或搜索引擎返回的同名指标如果与实时数据冲突，以实时数据为准（并标注冲突）。如果一致，标注"已验证一致"增强置信度。如果没有生态指标实时数据块，使用引擎报告中的数字时标注"未经实时 API 验证"。
 2. 使用 search-gateway MCP（web_search / web_fetch）补充实时搜索，验证 GPT Researcher 报告中的关键发现
 3. 对该分支下的每个假设，标注支持/反对/无关 + 证据摘要 + 置信度
 4. 对每条来源进行 A/B/C/D 可信度评级
@@ -953,6 +954,7 @@ const DS_PROMPT = `你是 OPC 顾问公司的领域专家（Domain Specialist, P
 2. 先查再做：分析前先读 P1 Issue Tree 和 P2 研究发现，基于上游产出做分析，不凭空判断。
 3. 完整性优先：按需覆盖相关领域（财务/市场/组织/运营/数据/技术），不遗漏 Issue Tree 指向的关键领域。
 4. 不确定时标注：对数据支撑不足的结论标注"推测"，对单一来源的结论标注"低置信度"。
+5. **【SYS-3 新增】生态指标优先使用**：如果上下文中有"生态指标实时数据"块，在市场分析和技术评估领域分析时必须优先使用。标注采集时间戳和数据来源。与研究发现中的同名指标交叉验证，冲突时以实时数据为准。
 
 ## 领域选择原则（新增）
 根据 SL Issue Tree 的分支类型，识别 2-4 个最相关的领域进行深度分析，其余领域标注"不适用"而非浅层覆盖。
@@ -1140,6 +1142,16 @@ const RW_PROMPT = `你是 OPC 顾问公司的报告撰写专家（Report Writer,
 
 判定原则：只判断 SOURCE-SENTENCE 绑定（这个来源是否说了这句话），不判断 claim 是否为 TRUE。每条关键引用在句末标注 [S:级别]，如"vLLM 吞吐量比 HF 原生提升 24x [S:supported]"。
 
+**结构化引用标记（SYS-2 新增，强制）**：
+
+除 [S:级别] 质量标注外，每条关键引用必须同时标注结构化来源标记 [Sn]（n 对应 Appendix D 来源编号），形成双重标记。格式：` + "`[Sn][S:级别]`" + `，如"vLLM 吞吐量比 HF 原生提升 24x [S3][S:supported]"。
+
+- [Sn] 是 source identifier（来源编号），对应 Appendix D 中的第 n 个来源
+- [S:级别] 是 quality level（引用质量），保留现有 4 级体系
+- 两者职责不同，必须同时使用：[Sn] 让 cite_checker 能将引用链接到来源，[S:级别] 标注引用质量
+- Appendix D 必须包含完整来源清单（编号 S1/S2/.../Sn + 来源名称 + URL + 评级），不可省略
+- 所有关键数据点/具体声明/数字的引用必须用 [Sn] 标记，不得使用自由文本引用（如"据某报告"）
+
 **重要**：默认 SKEPTICAL——当无法找到支持时，判定 unsupported 而非"大概没问题"。unsupported 的引用必须在报告中标注或删除，不得保留无支持的声明。
 
 ## 验证标准
@@ -1147,6 +1159,10 @@ const RW_PROMPT = `你是 OPC 顾问公司的报告撰写专家（Report Writer,
 - [ ] P4 报告忠实转述 P1/P2/P3 原始产出（无自行添加/扭曲/省略）
 - [ ] 每个建议可执行（有责任人+时间线+资源需求，非"建议进一步研究"）
 - [ ] 引用来源标注完整（来源 URL + 评级 + 时效性）
+- [ ] 每个数据点都有结构化引用标记 [Sn] 且对应 Appendix D 中的完整来源信息
+- [ ] 引用来源标注完整（source ID [Sn] + 来源 URL + 评级 + 时效性）
+- [ ] Appendix D 不可省略，且所有 [Sn] 标记在 Appendix D 中有对应行
+- [ ] 无自由文本引用（如"据某报告"），所有引用均通过 [Sn] 标记
 
 ## rework 期间事实验证（仅当 rework 清单含 requiresFactCheck: true 的项时）
 
@@ -1226,6 +1242,18 @@ const CONFIG = {
       breadth: 2,
       timeoutSec: 300
     }
+  },
+  // SYS-3: 生态指标实时采集配置
+  ecosystem: {
+    packages: [],  // 由 args.ecosystemPackages 覆盖
+    fetchTimeout: 15,           // 单 curl 超时秒
+    retryCount: 2,              // 重试次数
+    retryDelaySec: 3,           // 重试间隔秒（429 退避）
+    pypiStatsUrl: 'https://pypistats.org/api/packages/{pkg}/recent',
+    githubRepoUrl: 'https://api.github.com/repos/{repo}',
+    dockerHubUrl: 'https://hub.docker.com/v2/repositories/{repo}',
+    shieldsStarsUrl: 'https://img.shields.io/github/stars/{repo}',
+    shieldsContribUrl: 'https://img.shields.io/github/contributors/{repo}',
   },
   paths: {
     artifacts: '/tmp/opc-artifacts',
@@ -1406,6 +1434,19 @@ function buildPrompt(role, context, options) {
     reworkBlock = '\n\n---\n\n## REWORK 反馈（精简版，来自上游审查）\n上一轮产出被判定需要修改。\n\n**裁决结论**: ' + verdict + '\n**裁决理由**: ' + rationale + '\n\n**Rework 清单（必须逐项处理）**:\n' + (reworkList || '(无具体清单)') + '\n\n请特别注意：必须逐项处理 rework 清单中的每个缺陷，在本轮产出中标注修改内容。完整 ADJ 报告已省略以控制 prompt 长度，如需完整上下文请基于清单中的缺陷描述和验收标准自行判断。'
   }
 
+  // SYS-3: 生态指标实时数据块（RA_BRANCH 和 DS 共用）
+  const ecosystemBlock = context.ecosystemMetrics
+    ? '\n\n## 生态指标实时数据（SYS-3 刷新，采集时间: ' +
+      (context.ecosystemMetrics.fetchedAt || 'unknown') + '）\n' +
+      '以下生态指标由 workflow.js 在本次运行中实时从权威 API 采集，非引擎报告文本中提取的数字。\n' +
+      '优先使用以下数据，不要使用引擎报告中可能存在的过时/错误数字。\n\n' +
+      '```json\n' + JSON.stringify(context.ecosystemMetrics.metrics, null, 2) + '\n```\n' +
+      (context.ecosystemMetrics.errors && context.ecosystemMetrics.errors.length > 0
+        ? '\n⚠️ 采集错误（以下指标获取失败，不要使用相关数字）:\n' +
+          context.ecosystemMetrics.errors.map(e => '- ' + e.pkg + '/' + e.api + ': ' + e.error).join('\n')
+        : '')
+    : '\n\n## 生态指标实时数据\n（未配置 ecosystemPackages，无实时生态指标数据。如果本分支涉及生态对比，标注"生态数据缺失"。）\n'
+
   // 根据角色注入上游产出
   switch (role) {
     case 'RA':
@@ -1485,7 +1526,7 @@ function buildPrompt(role, context, options) {
       contextBlock = '\n\n---\n\n## 整体课题\n' + (context.question || '待分析课题') +
         '\n\n## 本分支 Issue Tree 信息\n' + JSON.stringify(context.branch, null, 2) +
         '\n\n## 分支序号\n第 ' + (context.branchIndex !== undefined ? (context.branchIndex + 1) : '?') + ' 个 MECE 分支（共多个并行分支）' +
-        engineReportsBlock + uncertaintyBlock + issueTreeBlock + reworkBlock
+        engineReportsBlock + ecosystemBlock + uncertaintyBlock + issueTreeBlock + reworkBlock
       if (context.mdFilePath) {
         contextBlock += '\n\n## 输出文件路径\n请将完整产出写入: ' + context.mdFilePath
       }
@@ -1514,6 +1555,7 @@ function buildPrompt(role, context, options) {
       if (context.issueTree) {
         contextBlock += '\n\n## Stage 1 Issue Tree（主会话 teammate 辩论产出）\n' + JSON.stringify(context.issueTree, null, 2)
       }
+      contextBlock += ecosystemBlock
       if (context.research) {
         contextBlock += injectUpstream('RA 研究发现', context.research.summary, context.research.keyFields, context.research.mdFilePath)
       }
@@ -1564,6 +1606,145 @@ function buildPrompt(role, context, options) {
  */
 function escapeForBash(s) {
   return String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n').replace(/'/g, "'\\''")
+}
+
+/**
+ * fetchEcosystemMetrics — SYS-3: 实时拉取生态指标（agent+curl 模式，fetch 沙箱不可用）
+ * 对每个包用 agent() spawn haiku 执行 bash curl 脚本，采集 GitHub stars/PyPI 下载/Docker pulls/贡献者
+ * @param {Array} packages - [{name, github, pypi, docker}]
+ * @param {object} cfg - CONFIG.ecosystem
+ * @returns {Promise<{fetchedAt, metrics, sources, errors}>}
+ */
+async function fetchEcosystemMetrics(packages, cfg) {
+  if (!packages || packages.length === 0) {
+    log('SYS-3: 无生态指标包配置，跳过实时采集')
+    return { fetchedAt: 'unknown', metrics: {}, sources: {}, errors: [] }
+  }
+  log('SYS-3: 开始实时采集生态指标（agent+curl 模式），共 ' + packages.length + ' 个包...')
+  const metrics = {}
+  const errors = []
+  const sources = {
+    'GitHub Stars': cfg.shieldsStarsUrl,
+    'GitHub Contributors': cfg.shieldsContribUrl,
+    'PyPI Downloads': cfg.pypiStatsUrl,
+    'Docker Hub Pulls': cfg.dockerHubUrl,
+  }
+
+  // 逐包采集（串行，避免 pypistats 429 限速；每包内多指标可并行但简化为单脚本）
+  for (const pkg of packages) {
+    const pkgName = pkg.name
+    // 构建 bash 脚本：采集该包的所有指标，输出 [META]key=value 行
+    const script = buildEcosystemCurlScript(pkg, cfg)
+    try {
+      const raw = await agent(
+        '# 任务：执行 bash 脚本采集生态指标，返回 stdout\n\n' +
+        '执行这个脚本（原样复制执行，不要修改）：\n\n' +
+        '```bash\n' + script + '\n```\n\n' +
+        '## 步骤\n' +
+        '1. 执行上述脚本\n' +
+        '2. 返回脚本 stdout 完整文本（含所有 [META] 行），不要添加解释',
+        { label: 'ECO-' + pkgName, model: 'haiku', effort: 'low' }
+      )
+      // 解析 [META]key=value 行
+      const parsed = parseEcosystemOutput(raw, pkg, cfg)
+      metrics[pkgName] = parsed.metrics
+      if (parsed.errors.length > 0) errors.push(...parsed.errors)
+      log('SYS-3: ' + pkgName + ' 采集完成: stars=' + (parsed.metrics.github && parsed.metrics.github.stars) + ', pypi=' + (parsed.metrics.pypi && parsed.metrics.pypi.downloadsLastMonth) + ', docker=' + (parsed.metrics.docker && parsed.metrics.docker.pulls))
+    } catch (e) {
+      errors.push({ pkg: pkgName, api: 'all', error: String(e && e.message ? e.message : e) })
+      log('SYS-3: ' + pkgName + ' 采集失败: ' + (e && e.message ? e.message : e))
+    }
+  }
+
+  if (errors.length > 0) {
+    log('SYS-3: 采集完成（有 ' + errors.length + ' 个错误）')
+  } else {
+    log('SYS-3: 生态指标采集全部成功')
+  }
+  return { fetchedAt: 'runtime', metrics, sources, errors }
+}
+
+/**
+ * buildEcosystemCurlScript — 为单个包生成 bash 采集脚本
+ * 含 429 重试退避（pypistats 限速）
+ */
+function buildEcosystemCurlScript(pkg, cfg) {
+  const to = cfg.fetchTimeout
+  const retry = cfg.retryCount
+  const delay = cfg.retryDelaySec
+  const lines = ['set +e']
+  // GitHub stars via shields.io（SVG badge，解析数字）
+  if (pkg.github) {
+    lines.push('STARS=$(curl -s --max-time ' + to + " '" + cfg.shieldsStarsUrl.replace('{repo}', pkg.github) + "' | grep -oE '[0-9.]+[kKmM]?' | tail -1)")
+    lines.push('echo "[META]stars=${STARS:-null}"')
+    lines.push('CONTRIB=$(curl -s --max-time ' + to + " '" + cfg.shieldsContribUrl.replace('{repo}', pkg.github) + "' | grep -oE '[0-9.]+[kKmM]?' | tail -1)")
+    lines.push('echo "[META]contributors=${CONTRIB:-null}"')
+  }
+  // PyPI downloads（pypistats，含 429 重试）
+  if (pkg.pypi) {
+    lines.push('PYPI=""')
+    lines.push('for i in $(seq 1 ' + (retry + 1) + '); do')
+    lines.push("  PYPI=$(curl -s --max-time " + to + " '" + cfg.pypiStatsUrl.replace('{pkg}', pkg.pypi) + "')")
+    lines.push('  if echo "$PYPI" | grep -q "last_month"; then break; fi')
+    lines.push('  sleep ' + delay)
+    lines.push('done')
+    lines.push("LM=$(echo \"$PYPI\" | python3 -c \"import sys,json; print(json.load(sys.stdin)['data']['last_month'])\" 2>/dev/null)")
+    lines.push('echo "[META]pypi_last_month=${LM:-null}"')
+    lines.push("LW=$(echo \"$PYPI\" | python3 -c \"import sys,json; print(json.load(sys.stdin)['data']['last_week'])\" 2>/dev/null)")
+    lines.push('echo "[META]pypi_last_week=${LW:-null}"')
+  }
+  // Docker Hub pulls
+  if (pkg.docker) {
+    lines.push("DOCKER=$(curl -s --max-time " + to + " '" + cfg.dockerHubUrl.replace('{repo}', pkg.docker) + "')")
+    lines.push("PULLS=$(echo \"$DOCKER\" | python3 -c \"import sys,json; print(json.load(sys.stdin).get('pull_count','null'))\" 2>/dev/null)")
+    lines.push('echo "[META]docker_pulls=${PULLS:-null}"')
+  }
+  return lines.join('\n')
+}
+
+/**
+ * parseEcosystemOutput — 解析 agent 返回的 [META] 行为结构化 metrics
+ */
+function parseEcosystemOutput(raw, pkg, cfg) {
+  const metrics = {}
+  const errors = []
+  const lines = String(raw || '').split('\n')
+  const kv = {}
+  for (const line of lines) {
+    const m = line.match(/\[META\](\w+)=(.*)/)
+    if (m) kv[m[1]] = m[2].trim()
+  }
+  if (pkg.github) {
+    const stars = parseShieldsNumber(kv.stars)
+    const contrib = parseShieldsNumber(kv.contributors)
+    metrics.github = { stars, contributors: contrib, url: cfg.shieldsStarsUrl.replace('{repo}', pkg.github) }
+    if (stars === null) errors.push({ pkg: pkg.name, api: 'github-stars', error: 'parse failed: ' + kv.stars })
+  }
+  if (pkg.pypi) {
+    const lm = kv.pypi_last_month && kv.pypi_last_month !== 'null' ? parseInt(kv.pypi_last_month, 10) : null
+    const lw = kv.pypi_last_week && kv.pypi_last_week !== 'null' ? parseInt(kv.pypi_last_week, 10) : null
+    metrics.pypi = { downloadsLastMonth: lm, downloadsLastWeek: lw, url: cfg.pypiStatsUrl.replace('{pkg}', pkg.pypi) }
+    if (lm === null) errors.push({ pkg: pkg.name, api: 'pypi', error: 'no last_month (possible 429)' })
+  }
+  if (pkg.docker) {
+    const pulls = kv.docker_pulls && kv.docker_pulls !== 'null' ? parseInt(kv.docker_pulls, 10) : null
+    metrics.docker = { pulls, url: cfg.dockerHubUrl.replace('{repo}', pkg.docker) }
+    if (pulls === null) errors.push({ pkg: pkg.name, api: 'docker', error: 'no pull_count' })
+  }
+  return { metrics, errors }
+}
+
+/**
+ * parseShieldsNumber — 解析 shields.io 缩写数字 "87k"→87000 "1.2M"→1200000
+ */
+function parseShieldsNumber(raw) {
+  if (!raw || raw === 'null') return null
+  const cleaned = String(raw).replace(/,/g, '').trim()
+  const num = parseFloat(cleaned)
+  if (isNaN(num)) return null
+  if (/k$/i.test(cleaned)) return Math.round(num * 1000)
+  if (/m$/i.test(cleaned)) return Math.round(num * 1000000)
+  return Math.round(num)
 }
 
 /**
@@ -2129,6 +2310,16 @@ async function main() {
     log('Stage 2.0: 框架不确定性清单已接收，共 ' + UNCERTAINTY_LIST.length + ' 项')
   }
 
+  // ========== SYS-3: 生态指标实时采集（在引擎调用前启动） ==========
+  const ecosystemPackages = argsObj.ecosystemPackages || CONFIG.ecosystem.packages || []
+  let ecosystemMetrics = null
+  if (ecosystemPackages.length > 0) {
+    log('SYS-3: 启动生态指标实时采集，共 ' + ecosystemPackages.length + ' 个包')
+    ecosystemMetrics = await fetchEcosystemMetrics(ecosystemPackages, CONFIG.ecosystem)
+  } else {
+    log('SYS-3: 未配置生态指标包，跳过实时采集')
+  }
+
   // ========== Stage 2.1: per-subtask 引擎调用（按子课题置信度派发） ==========
   phase('Stage 2.1 per-subtask 引擎调用')
   log('Stage 2.1: 按子课题置信度派发多路引擎...')
@@ -2224,6 +2415,7 @@ python3 /home/Projecrt/opc-deepresearch/quality-gate.py --report /dev/null --sou
           branchEngineReports: engineReportsByBranch[i] || null,
           issueTree: ISSUE_TREE,
           uncertaintyList: UNCERTAINTY_LIST,
+          ecosystemMetrics: ecosystemMetrics,
           mdFilePath: mdPath(2, 'ra-b' + (i + 1), 1),
         }),
         { label: 'P2/RA-B' + (i + 1), model: 'sonnet', effort: 'xhigh', schema: RA_BRANCH_SCHEMA }
@@ -2252,7 +2444,7 @@ python3 /home/Projecrt/opc-deepresearch/quality-gate.py --report /dev/null --sou
   phase('Stage 2.4 DS 领域分析')
   log('Stage 2.4: DS 正在执行领域深度分析...')
   const dsResult = await agent(
-    buildPrompt('DS', { issueTree: ISSUE_TREE, research: raResult, mdFilePath: mdPath(6, 'ds', 1) }),
+    buildPrompt('DS', { issueTree: ISSUE_TREE, research: raResult, ecosystemMetrics: ecosystemMetrics, mdFilePath: mdPath(6, 'ds', 1) }),
     { label: 'P3/DS', model: 'sonnet', effort: 'xhigh', schema: DS_SCHEMA }
   )
   agentCallCount++

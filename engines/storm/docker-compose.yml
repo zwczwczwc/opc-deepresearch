@@ -1,0 +1,21 @@
+services:
+  storm-research:
+    container_name: storm-research
+    build: .
+    env_file:
+      - .env
+    environment:
+      - OUTPUT_DIR=/tmp/storm_reports
+    volumes:
+      - storm_reports:/tmp/storm_reports
+    restart: unless-stopped
+    network_mode: host
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+volumes:
+  storm_reports:

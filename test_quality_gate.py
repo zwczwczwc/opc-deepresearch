@@ -18,6 +18,7 @@ import importlib.util
 import json
 import os
 import re
+import sqlite3 as _sqlite3
 import subprocess
 import sys
 import tempfile
@@ -39,6 +40,12 @@ run_independence = _quality_gate.run_independence
 generate_summary = _quality_gate.generate_summary
 _score_to_grade = _quality_gate._score_to_grade
 _read_md = _quality_gate._read_md
+# SYS-1/2 / 中文句号 新增导入
+_SENTENCE_SPLIT_RE = _quality_gate._SENTENCE_SPLIT_RE
+_STRUCTURED_CITE_RE = _quality_gate._STRUCTURED_CITE_RE
+_APPENDIX_SOURCE_RE = _quality_gate._APPENDIX_SOURCE_RE
+_fallback_extract_pairs = _quality_gate._fallback_extract_pairs
+_build_inmem_db = _quality_gate._build_inmem_db
 
 
 # ── 测试数据 fixtures ────────────────────────────────────────────────
@@ -516,11 +523,11 @@ class TestCLI(unittest.TestCase):
     def test_03_cli_independence_only(self):
         """CLI 仅 independence（无 report）：只运行 independence
 
-        注：quality-gate.py L1113 对 cite_report=None 缺少防护（已知 bug），
-        此处提供最小 report 文件作为 workaround，使 CLI 全路径可测。
+        注：SYS-1 修复后，minimal report（无引用）的 gate_status=FAIL，
+        默认 --fail-on FAIL 会导致 exit code 1。此处验证 gate 正确拒绝低质量报告。
         """
         self._write_source("s1.md", SOURCE_1_MD)
-        # 提供最小 report（workaround quality-gate.py L1113 None cite_report 缺陷）
+        # 提供最小 report（SYS-1 修复后 gate_status=FAIL，exit code 1）
         report_path = Path(self.tmpdir.name) / "report.md"
         report_path.write_text("# Minimal Report\n\nNo citations.\n", encoding="utf-8")
         result = subprocess.run(
@@ -532,13 +539,335 @@ class TestCLI(unittest.TestCase):
             ],
             capture_output=True, text=True, timeout=30
         )
-        self.assertEqual(result.returncode, 0, f"CLI independence-only should exit 0, got {result.returncode}\nstderr: {result.stderr}")
-        self.assertIn("质量门控完成", result.stdout)
+        # SYS-1 修复后：minimal report gate_status=FAIL, exit code 1
+        self.assertEqual(result.returncode, 1,
+                         f"Minimal report should FAIL gate, got {result.returncode}\nstderr: {result.stderr}")
+        self.assertIn("门控状态: FAIL", result.stderr)
+        self.assertIn("退出码 1", result.stderr)
 
     def _write_source(self, name, content):
         p = self.sources_dir / name
         p.write_text(content, encoding="utf-8")
         return p
+
+
+# ── SYS-1: gate_status 质量门控响应测试 ──────────────────────────────
+
+class TestGateStatus(unittest.TestCase):
+    """SYS-1: generate_summary 的 gate_status 判定逻辑"""
+
+    def setUp(self):
+        self.tmpdir = tempfile.TemporaryDirectory()
+        self.output_dir = Path(self.tmpdir.name) / "qa-output"
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+
+    def tearDown(self):
+        self.tmpdir.cleanup()
+
+    def test_01_gate_status_fail_grade_f(self):
+        """SYS-1: grade=F → gate_status=FAIL + gate_failures 含 composite_score_below_60"""
+        cite_report = {
+            "total_pairs": 0,
+            "supported_mechanical": 0,
+            "dangling": 0,
+            "needs_llm": 0,
+            "needs_llm_sampled": 0,
+        }
+        lint_report = {
+            "summary": {"errors": 3, "warnings": 0, "info": 0, "total": 3}
+        }
+        indep_report = {
+            "total_sources": 10,
+            "independent_sources": 0,
+            "derivative_sources": 10,
+            "wire_service_count": 0,
+        }
+
+        result = generate_summary(self.output_dir, cite_report, lint_report, indep_report)
+
+        self.assertEqual(result["gate_status"], "FAIL")
+        self.assertIn("composite_score_below_60", result["gate_failures"])
+        self.assertIn("cite_total_pairs_below_10", result["gate_failures"])
+        self.assertEqual(result["grade"], "F")
+
+    def test_02_gate_status_fail_cite_below_10(self):
+        """SYS-1: cite_total<10 → gate_status=FAIL + gate_failures 含 cite_total_pairs_below_10"""
+        cite_report = {
+            "total_pairs": 5,
+            "supported_mechanical": 5,
+            "dangling": 0,
+            "needs_llm": 0,
+            "needs_llm_sampled": 0,
+        }
+        lint_report = {
+            "summary": {"errors": 0, "warnings": 0, "info": 0, "total": 0}
+        }
+        indep_report = {
+            "total_sources": 5,
+            "independent_sources": 5,
+            "derivative_sources": 0,
+            "wire_service_count": 0,
+        }
+
+        result = generate_summary(self.output_dir, cite_report, lint_report, indep_report)
+
+        self.assertEqual(result["gate_status"], "FAIL")
+        self.assertIn("cite_total_pairs_below_10", result["gate_failures"])
+
+    def test_03_gate_status_conditional_grade_d(self):
+        """SYS-1: grade=D → gate_status=CONDITIONAL + gate_failures 含 composite_score_below_70"""
+        cite_report = {
+            "total_pairs": 20,
+            "supported_mechanical": 10,
+            "dangling": 5,
+            "needs_llm": 5,
+            "needs_llm_sampled": 3,
+        }
+        lint_report = {
+            "summary": {"errors": 0, "warnings": 0, "info": 0, "total": 0}
+        }
+        indep_report = {
+            "total_sources": 10,
+            "independent_sources": 5,
+            "derivative_sources": 5,
+            "wire_service_count": 0,
+        }
+
+        result = generate_summary(self.output_dir, cite_report, lint_report, indep_report)
+
+        self.assertEqual(result["gate_status"], "CONDITIONAL")
+        self.assertIn("composite_score_below_70", result["gate_failures"])
+        self.assertEqual(result["grade"], "D")
+
+    def test_04_gate_status_pass(self):
+        """SYS-1: 全 PASS 条件 → gate_status=PASS, gate_failures=[]"""
+        cite_report = {
+            "total_pairs": 25,
+            "supported_mechanical": 25,
+            "dangling": 0,
+            "needs_llm": 0,
+            "needs_llm_sampled": 0,
+        }
+        lint_report = {
+            "summary": {"errors": 0, "warnings": 0, "info": 1, "total": 1}
+        }
+        indep_report = {
+            "total_sources": 10,
+            "independent_sources": 10,
+            "derivative_sources": 0,
+            "wire_service_count": 0,
+        }
+
+        result = generate_summary(self.output_dir, cite_report, lint_report, indep_report)
+
+        self.assertEqual(result["gate_status"], "PASS")
+        self.assertEqual(result["gate_failures"], [])
+
+    def test_05_gate_status_cite_conditional(self):
+        """SYS-1: cite_total 在 10-19 之间且其他 PASS → gate_status=CONDITIONAL"""
+        cite_report = {
+            "total_pairs": 15,
+            "supported_mechanical": 15,
+            "dangling": 0,
+            "needs_llm": 0,
+            "needs_llm_sampled": 0,
+        }
+        lint_report = {
+            "summary": {"errors": 0, "warnings": 0, "info": 1, "total": 1}
+        }
+        indep_report = {
+            "total_sources": 10,
+            "independent_sources": 10,
+            "derivative_sources": 0,
+            "wire_service_count": 0,
+        }
+
+        result = generate_summary(self.output_dir, cite_report, lint_report, indep_report)
+
+        # cite_total=15 < 20 → CONDITIONAL
+        self.assertEqual(result["gate_status"], "CONDITIONAL")
+        self.assertIn("cite_total_pairs_below_20", result["gate_failures"])
+        self.assertEqual(result["grade"], "A")  # perfect score → grade A
+
+
+# ── SYS-2: 结构化引用解析测试 ───────────────────────────────────────
+
+class TestStructuredCite(unittest.TestCase):
+    """SYS-2: _STRUCTURED_CITE_RE / _APPENDIX_SOURCE_RE / _fallback_extract_pairs"""
+
+    def test_01_structured_cite_re_match(self):
+        """SYS-2: _STRUCTURED_CITE_RE 匹配 [S1] [S23]，不匹配 [S:supported] [1]"""
+        # 应匹配
+        self.assertIsNotNone(_STRUCTURED_CITE_RE.search("[S1]"))
+        self.assertIsNotNone(_STRUCTURED_CITE_RE.search("text [S23] more"))
+        m = _STRUCTURED_CITE_RE.findall("foo [S1] bar [S42] baz")
+        self.assertEqual(m, ["1", "42"])
+        # 不应匹配
+        self.assertIsNone(_STRUCTURED_CITE_RE.search("[S:supported]"))
+        self.assertIsNone(_STRUCTURED_CITE_RE.search("[1]"))
+        self.assertIsNone(_STRUCTURED_CITE_RE.search("[S1234]"))  # 4 digits > 3
+
+    def test_02_appendix_source_re_match(self):
+        """SYS-2: _APPENDIX_SOURCE_RE 解析 Appendix D 表格行"""
+        appdx_line = "| S1 | Source Name | https://example.com/page | extra |"
+        m = _APPENDIX_SOURCE_RE.search(appdx_line)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), "1")
+        self.assertEqual(m.group(2).strip(), "Source Name")
+        self.assertEqual(m.group(3).strip(), "https://example.com/page")
+
+        # 多行匹配
+        appdx_text = """| S1 | Alpha | https://a.com |
+| S2 | Beta  | https://b.com |
+| S42 | Gamma | https://g.com |"""
+        matches = list(_APPENDIX_SOURCE_RE.finditer(appdx_text))
+        self.assertEqual(len(matches), 3)
+        self.assertEqual(matches[0].group(1), "1")
+        self.assertEqual(matches[1].group(2).strip(), "Beta")
+        self.assertEqual(matches[2].group(3).strip(), "https://g.com")
+
+    def test_03_fallback_extract_pairs_structured(self):
+        """SYS-2: _fallback_extract_pairs 解析 [S1][S:supported] + Appendix D → total_pairs>0, [S1] 匹配正确 source"""
+        conn = _sqlite3.connect(":memory:")
+        conn.row_factory = _sqlite3.Row
+        conn.execute("CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT)")
+        conn.execute("CREATE TABLE sources (note_id TEXT, url TEXT)")
+        conn.execute("CREATE TABLE claims (note_id TEXT, claim TEXT, quoted_support TEXT, numbers TEXT)")
+
+        # 插入 source 1（匹配 URL）
+        conn.execute("INSERT INTO notes (id, title) VALUES ('src1', 'Source One')")
+        conn.execute("INSERT INTO sources (note_id, url) VALUES ('src1', 'https://example.com/source1')")
+        conn.execute("INSERT INTO claims (note_id, claim, quoted_support, numbers) VALUES ('src1', 'test claim', 'test quote', '100')")
+
+        # 插入 source 2（匹配名称模糊匹配）
+        conn.execute("INSERT INTO notes (id, title) VALUES ('src2', 'Source Two Title')")
+        conn.execute("INSERT INTO sources (note_id, url) VALUES ('src2', 'https://other.com/p2')")
+        conn.execute("INSERT INTO claims (note_id, claim, quoted_support, numbers) VALUES ('src2', 'claim2', '', '200')")
+
+        conn.commit()
+
+        report_text = """# Test Report
+
+This is a claim with structured citation [S1]。Another sentence with [S:supported] reference。
+
+## Appendix D: Source Index
+
+| S1 | Source One | https://example.com/source1 |
+| S2 | Source Two | https://other.com/p2 |
+"""
+
+        pairs = _fallback_extract_pairs(report_text, conn)
+
+        self.assertGreater(len(pairs), 0, "Should extract at least one pair")
+        # 检查 [S1] 匹配到 src1
+        s1_pairs = [p for p in pairs if "src1" in (p.get("note_ids") or [])]
+        self.assertGreater(len(s1_pairs), 0, "S1 should match src1 via URL lookup")
+        conn.close()
+
+    def test_04_fallback_extract_pairs_chinese_period(self):
+        """SYS-2: 3 个 [S1]/[S2]/[S3] 在中文句号分隔的 3 句中 → total_pairs=3（验证中文句号修复）"""
+        conn = _sqlite3.connect(":memory:")
+        conn.row_factory = _sqlite3.Row
+        conn.execute("CREATE TABLE notes (id TEXT PRIMARY KEY, title TEXT)")
+        conn.execute("CREATE TABLE sources (note_id TEXT, url TEXT)")
+        conn.execute("CREATE TABLE claims (note_id TEXT, claim TEXT, quoted_support TEXT, numbers TEXT)")
+
+        # 插入 3 个 source
+        for i, (sid, title, url) in enumerate([
+            ("src_a", "Alpha Source", "https://a.com/s1"),
+            ("src_b", "Beta Source", "https://b.com/s2"),
+            ("src_c", "Gamma Source", "https://c.com/s3"),
+        ]):
+            conn.execute("INSERT INTO notes (id, title) VALUES (?, ?)", (sid, title))
+            conn.execute("INSERT INTO sources (note_id, url) VALUES (?, ?)", (sid, url))
+            conn.execute("INSERT INTO claims (note_id, claim, quoted_support, numbers) VALUES (?, ?, ?, ?)",
+                         (sid, f"claim {i+1}", "", f"{i+1}00"))
+
+        conn.commit()
+
+        report_text = """# Test Report
+
+第一句话含引用 [S1]。第二句话含引用 [S2]。第三句话含引用 [S3]。
+
+## Appendix D: Source Index
+
+| S1 | Alpha Source | https://a.com/s1 |
+| S2 | Beta Source | https://b.com/s2 |
+| S3 | Gamma Source | https://c.com/s3 |
+"""
+
+        pairs = _fallback_extract_pairs(report_text, conn)
+
+        self.assertEqual(len(pairs), 3,
+                         f"Chinese-period-separated sentences should produce 3 pairs, got {len(pairs)}")
+        conn.close()
+
+    def test_05_structured_cite_re_spec(self):
+        """SYS-2: [S:supported] 不被 _STRUCTURED_CITE_RE 匹配（与 [S1] 区分）"""
+        text = "[S1] [S:supported] [S2]"
+        matches = _STRUCTURED_CITE_RE.findall(text)
+        self.assertEqual(matches, ["1", "2"])
+        self.assertNotIn("supported", matches)
+
+
+# ── 中文句号分割测试 ──────────────────────────────────────────────
+
+class TestChineseSentenceSplit(unittest.TestCase):
+    """_SENTENCE_SPLIT_RE: 中文句号 `。！？` + 英文 .!? 回归 + 空行回归"""
+
+    def test_01_chinese_period_split(self):
+        """中文句号 `。` 切分为独立句子"""
+        text = "第一句内容。第二句内容。第三句内容。"
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 3, f"Expected 3 parts, got {len(parts)}: {parts}")
+        self.assertIn("第一句内容", parts[0])
+        self.assertIn("第二句内容", parts[1])
+        self.assertIn("第三句内容", parts[2])
+
+    def test_02_chinese_exclamation_question(self):
+        """中文 `！？` 切分为独立句子"""
+        text = "这很重要！这是真的吗？确实如此。"
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 3, f"Expected 3 parts, got {len(parts)}: {parts}")
+
+    def test_03_english_regression(self):
+        """英文 `.!?` 切分回归验证"""
+        text = "First sentence. Second sentence! Third sentence?"
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 3, f"English .!? split should produce 3 parts, got {len(parts)}: {parts}")
+
+    def test_04_double_newline_regression(self):
+        """空行 `\\n\\n` 切分回归验证"""
+        text = "Paragraph one.\n\nParagraph two.\n\nParagraph three."
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 3, f"Double-newline split should produce 3 parts, got {len(parts)}: {parts}")
+
+    def test_05_mixed_chinese_english(self):
+        """中英文句号混用切分"""
+        text = "中文第一句。English second sentence. 中文第三句！English fourth?"
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 4, f"Mixed Chinese/English should produce 4 parts, got {len(parts)}: {parts}")
+        self.assertIn("中文第一句", parts[0])
+        self.assertIn("English second sentence", parts[1])
+        self.assertIn("中文第三句", parts[2])
+        self.assertIn("English fourth", parts[3])
+
+    def test_06_no_punctuation(self):
+        """无句尾标点的文本 → 不切分"""
+        text = "This is a single paragraph without any sentence-ending punctuation"
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        self.assertEqual(len(parts), 1)
+
+    def test_07_abbreviations_not_split(self):
+        """英文缩写点（如 'Dr. Smith'）不应单独切分（后面是空格+大写才切分）"""
+        text = "Dr. Smith went to Washington. He stayed there."
+        parts = [p.strip() for p in _SENTENCE_SPLIT_RE.split(text) if p.strip()]
+        # "Dr." 后是空格+大写S → 会被切分（这是正则的限制，记录此行为）
+        # 验证至少产生了合理的句子
+        self.assertGreaterEqual(len(parts), 2, f"Should produce at least 2 parts, got {len(parts)}: {parts}")
+        # "He stayed there" 应作为独立句子
+        self.assertTrue(any("He stayed there" in p for p in parts),
+                        f"'He stayed there' should be a separate sentence, got: {parts}")
 
 
 # ── 运行 ──────────────────────────────────────────────────────────────

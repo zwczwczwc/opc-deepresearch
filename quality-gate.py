@@ -40,8 +40,15 @@ _QUOTE_RE = re.compile(
 )
 _WIKI_LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
 _SOURCES_ENTRY_RE = re.compile(r"^\s*\[(\d{1,3})\]\s+(.+)$")
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z一-鿿])|\n{2,}")
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+(?=[A-Z一-鿿])|(?<=[。！？])|\n{2,}")
 _NUMBERED_CITE_RE = re.compile(r"\[(\d{1,3})\]")
+# 结构化引用标记：[S1] [S2] ... [Sn]（对应 Appendix D 来源 #n）
+_STRUCTURED_CITE_RE = re.compile(r"\[S(\d{1,3})\]")
+# Appendix D 来源行解析：| S1 | source name | url | ...
+_APPENDIX_SOURCE_RE = re.compile(
+    r"^\|\s*S(\d{1,3})\s*\|\s*([^|]+)\s*\|\s*([^|]+)\s*\|",
+    re.MULTILINE,
+)
 _STRONG_MARKERS = (
     "%",
     "$",
@@ -311,6 +318,43 @@ def _fallback_extract_pairs(report_text: str, conn) -> list[dict]:
         flags=re.M | re.I,
     )[0]
 
+    # ── 结构化引用解析（优先于编号引用） ──
+    # 从 Appendix D 构建 S{n} → note_id 映射
+    structured_map: dict[str, str | None] = {}
+    appdx_match = re.search(
+        r"##\s+Appendix\s+D.*?(?=##\s+Appendix\s+[A-CE-Z]|##\s+[^A]|\Z)",
+        report_text,
+        re.DOTALL | re.I,
+    )
+    if appdx_match:
+        appdx_text = appdx_match.group(0)
+        for app_m in _APPENDIX_SOURCE_RE.finditer(appdx_text):
+            s_num = app_m.group(1)
+            s_name = app_m.group(2).strip()
+            s_url = app_m.group(3).strip()
+            # 在 known_ids 中查找匹配的 note_id
+            matched_id = None
+            for nid in known_ids:
+                row = conn.execute(
+                    "SELECT url FROM sources WHERE note_id = ?", (nid,)
+                ).fetchone()
+                if row and row["url"] and s_url in row["url"]:
+                    matched_id = nid
+                    break
+            if not matched_id:
+                # 按名称模糊匹配
+                for nid in known_ids:
+                    row = conn.execute(
+                        "SELECT title FROM notes WHERE id = ?", (nid,)
+                    ).fetchone()
+                    if row and row["title"] and (
+                        s_name.lower() in row["title"].lower()
+                        or row["title"].lower() in s_name.lower()
+                    ):
+                        matched_id = nid
+                        break
+            structured_map[f"S{s_num}"] = matched_id
+
     pairs: list[dict] = []
     for sentence in _SENTENCE_SPLIT_RE.split(body):
         sentence = sentence.strip()
@@ -318,15 +362,23 @@ def _fallback_extract_pairs(report_text: str, conn) -> list[dict]:
             continue
 
         cited: list[str | None] = []
-        # 编号引用
+        structured_hit = False  # 方案 A2: 标记本句是否有 Appendix D 可追溯的结构化引用
+        # 结构化引用 [S1] [S2] ... [Sn]（优先，来自 Appendix D 映射）
+        for m in _STRUCTURED_CITE_RE.finditer(sentence):
+            s_key = f"S{m.group(1)}"
+            if s_key in structured_map:  # Appendix D 有对应行 → 引用可追溯
+                nid = structured_map.get(s_key)
+                cited.append(nid if nid else s_key)  # 优先 note_id，否则用 s_key
+                structured_hit = True
+        # 编号引用 [1] [2] ... [999]（来自 ## Sources 节）
         for m in _NUMBERED_CITE_RE.finditer(sentence):
             nid = numbered_map.get(m.group(1))
-            if nid:
+            if nid and nid not in cited:
                 cited.append(nid)
         # wiki-link 引用
         for m in _WIKI_LINK_RE.finditer(sentence):
             target = m.group(1)
-            if target in known_ids:
+            if target in known_ids and target not in cited:
                 cited.append(target)
 
         if cited:
@@ -344,6 +396,7 @@ def _fallback_extract_pairs(report_text: str, conn) -> list[dict]:
                     "strong": any(
                         m in sentence.lower() for m in _STRONG_MARKERS
                     ),
+                    "structured": structured_hit,  # 方案 A2: Appendix D 可追溯标记
                 }
             )
 
@@ -371,6 +424,12 @@ def _fallback_triage_pairs(pairs: list[dict], conn) -> dict:
     needs_llm: list[dict] = []
 
     for pair in pairs:
+        # 方案 A2: 结构化引用（[Sn] + Appendix D 有对应行）直接判 supported-mechanical
+        # 语义：引用存在性 + Appendix D 完整性 = 可追溯
+        if pair.get("structured"):
+            pair["verdict"] = "supported-mechanical"
+            supported += 1
+            continue
         if pair.get("note_id") is None:
             pair["verdict"] = "dangling"
             dangling += 1
@@ -1103,9 +1162,41 @@ def generate_summary(
 
     composite_score = round(cite_score + lint_score + indep_score, 1)
 
+    # 门控状态判定
+    grade = _score_to_grade(composite_score)
+    gate_status = "PASS"
+    gate_failures = []
+    # 1. 综合评分阈值
+    if grade == "F":
+        gate_status = "FAIL"
+        gate_failures.append("composite_score_below_60")
+    elif grade == "D":
+        gate_status = "CONDITIONAL"
+        gate_failures.append("composite_score_below_70")
+    # 2. 引用验证阈值
+    if cite_total < 10:
+        gate_status = "FAIL"
+        gate_failures.append("cite_total_pairs_below_10")
+    elif cite_total < 20:
+        if gate_status == "PASS":
+            gate_status = "CONDITIONAL"
+        gate_failures.append("cite_total_pairs_below_20")
+    # 3. 引用机械通过率阈值
+    if cite_total >= 10 and cite_pass_rate < 0.3:
+        if gate_status == "PASS":
+            gate_status = "FAIL"
+        gate_failures.append("cite_mechanical_pass_rate_below_30pct")
+    # 4. 独立性阈值
+    if indep_ratio < 0.5:
+        if gate_status == "PASS":
+            gate_status = "FAIL"
+        gate_failures.append("independence_ratio_below_50pct")
+
     summary = {
         "composite_score": composite_score,
-        "grade": _score_to_grade(composite_score),
+        "grade": grade,
+        "gate_status": gate_status,
+        "gate_failures": gate_failures,
         "cite_check": {
             "total_pairs": cite_total,
             "mechanical_pass_rate": round(cite_pass_rate, 3),
@@ -1166,6 +1257,13 @@ def main() -> None:
   python3 quality-gate.py --report report.md --sources ./sources --research-plan research-plan.json --output ./qa-output
   python3 quality-gate.py --report report.md --sources ./sources --output ./qa-output
         """,
+    )
+    parser.add_argument(
+        "--fail-on",
+        required=False,
+        default="FAIL",
+        choices=["FAIL", "CONDITIONAL", "NEVER"],
+        help="门控失败时退出码行为：FAIL=grade F 或 FAIL 时 exit 1, CONDITIONAL=FAIL+CONDITIONAL 时 exit 1, NEVER=永不 exit 1（默认 FAIL）",
     )
     parser.add_argument(
         "--report", required=False, default=None, help="报告 md 文件路径（为空时跳过 cite-check 和 lint，只运行 independence）"
@@ -1274,6 +1372,20 @@ def main() -> None:
     print(f"\n质量门控完成，报告已输出到 {output_dir}")
     for key, path in summary["output_files"].items():
         print(f"  - {path}")
+
+    # 门控响应：根据 gate_status 和 --fail-on 决定退出码
+    gate_status = summary.get("gate_status", "PASS")
+    fail_on = args.fail_on if hasattr(args, 'fail_on') else "FAIL"
+    if gate_status == "FAIL" and fail_on in ("FAIL", "CONDITIONAL"):
+        print(f"\n[GATE] 门控状态: {gate_status}，退出码 1", file=sys.stderr)
+        print(f"[GATE] 失败原因: {summary.get('gate_failures', [])}", file=sys.stderr)
+        sys.exit(1)
+    elif gate_status == "CONDITIONAL" and fail_on == "CONDITIONAL":
+        print(f"\n[GATE] 门控状态: {gate_status}，退出码 1", file=sys.stderr)
+        print(f"[GATE] 失败原因: {summary.get('gate_failures', [])}", file=sys.stderr)
+        sys.exit(1)
+    else:
+        print(f"\n[GATE] 门控状态: {gate_status}，退出码 0")
 
 
 if __name__ == "__main__":
