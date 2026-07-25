@@ -230,6 +230,7 @@ async function main() {
 
   // ===== 2. Stage 2: 中间研究 =====
   var researchReportPath = null
+  var stage2ArtifactsDir = null  // Stage 2 实际 artifacts 目录 (/tmp/opc-artifacts/{runId}/), 供 runStage3b/3c 的 quality-gate --sources 使用
   var stage2RetryCount = 0
   var patchedReportPath = null
   var confidenceLevel = 'moderate'
@@ -271,38 +272,67 @@ async function main() {
     }
   }
 
-  async function runStage3b(reportPath) {
+  async function runStage3b(reportPath, stage2ArtifactsDirArg) {
     log('Stage 3b: 质量门控...')
     try {
       var qaDir = ARTIFACTS_DIR + '/qa-output'
-      var sourcesDir = ARTIFACTS_DIR + '/artifacts'
+      var sourcesDir = stage2ArtifactsDirArg || stage2ArtifactsDir || ('/tmp/opc-artifacts/' + runId)
       var rpPath = (typeof plan === 'object' && plan.resolved !== false)
         ? ARTIFACTS_DIR + '/research-plan.json'
         : (researchPlanPath || ARTIFACTS_DIR + '/research-plan.json')
 
-      return await agent(
+      // Step 1: 执行 quality-gate.py (Bash, 不依赖 LLM 返回结构化数据)
+      await agent(
         '用 Bash 工具执行以下命令:\n\n' +
+        'mkdir -p ' + qaDir + ' && ' +
         'python3 /home/Projecrt/opc-deepresearch/quality-gate.py \\\n' +
         '  --report ' + reportPath + ' \\\n' +
         '  --sources ' + sourcesDir + ' \\\n' +
         '  --research-plan ' + rpPath + ' \\\n' +
         '  --output ' + qaDir + ' \\\n' +
         '  --fail-on FAIL\n\n' +
-        '然后读取 ' + qaDir + '/quality-gate-summary.json' + ' 文件, 提取以下字段并作为结构化 JSON 返回:\n' +
-        '- gate_status (PASS/CONDITIONAL/FAIL)\n' +
-        '- composite_score (数字)\n' +
-        '- grade (A/B/C/D/F)\n' +
-        '- gate_failures (字符串数组)\n' +
-        '- cite_total_pairs (整数, 从 cite_check.total_pairs 提取, 无则 0)\n\n' +
-        '退出码非 0 表示 gate_status=FAIL, 这是正常情况, 不要报错。必须返回结构化 JSON。',
-        { model: 'sonnet', effort: 'medium', schema: QA_SUMMARY_SCHEMA }
+        '注意: quality-gate.py 在 gate_status=FAIL 时退出码为 1, 这是质量门控的正常行为, 不是执行错误。' +
+        '即使退出码非 0, quality-gate-summary.json 也会写入 ' + qaDir + '/。' +
+        '只需确认命令执行完毕, 不需要返回结构化数据。',
+        { model: 'haiku', effort: 'low' }
       )
+
+      // Step 2: 读取 quality-gate-summary.json (cat, 不依赖 LLM 提取字段)
+      var summaryContent = await agent(
+        '用 Bash 执行 cat ' + qaDir + '/quality-gate-summary.json' + ', 返回完整输出, 不要添加任何解释或 markdown 包裹',
+        { model: 'haiku', effort: 'low' }
+      )
+
+      // Step 3: 代码 JSON.parse 提取字段 (确定性, 消除 LLM 数据提取不可靠性)
+      var summary = null
+      try {
+        summary = JSON.parse(summaryContent)
+      } catch (parseErr) {
+        // 容错: 尝试提取 markdown 代码块中的 JSON
+        var codeBlockMatch = summaryContent.match(/```(?:json)?\s*([\s\S]*?)```/)
+        if (codeBlockMatch) {
+          try { summary = JSON.parse(codeBlockMatch[1]) } catch (e2) {}
+        }
+      }
+
+      if (!summary) {
+        log('Stage 3b: quality-gate-summary.json 解析失败, 降级 CONDITIONAL')
+        return { gate_status: 'CONDITIONAL', composite_score: 0, grade: 'D', gate_failures: ['summary_parse_failed'], cite_total_pairs: 0 }
+      }
+
+      return {
+        gate_status: summary.gate_status || 'CONDITIONAL',
+        composite_score: summary.composite_score || 0,
+        grade: summary.grade || 'D',
+        gate_failures: summary.gate_failures || [],
+        cite_total_pairs: (summary.cite_check && summary.cite_check.total_pairs) || 0
+      }
     } catch (e) {
       return { status: 'ERROR', error: e.message }
     }
   }
 
-  function runStage3c(reportPath, qgSummaryPath) {
+  function runStage3c(reportPath, qgSummaryPath, stage2ArtifactsDirArg) {
     log('Stage 3c: 修补...')
     try {
       return workflow(
@@ -310,7 +340,7 @@ async function main() {
         {
           finalReportPath: reportPath,
           qualityGateSummaryPath: qgSummaryPath,
-          sourcesDir: ARTIFACTS_DIR + '/artifacts',
+          sourcesDir: stage2ArtifactsDirArg || stage2ArtifactsDir || ('/tmp/opc-artifacts/' + runId),
           researchPlanPath: (typeof plan === 'object' && plan.resolved !== false)
             ? ARTIFACTS_DIR + '/research-plan.json'
             : (researchPlanPath || ARTIFACTS_DIR + '/research-plan.json'),
@@ -342,6 +372,7 @@ async function main() {
   var stage2Result = await runStage2()
   if (stage2Result && stage2Result.status === 'DONE') {
     researchReportPath = stage2Result.researchReportPath
+    stage2ArtifactsDir = stage2Result.artifactsDir || ('/tmp/opc-artifacts/' + runId)
     stages.stage2 = { status: 'DONE', researchReportPath: researchReportPath, retryCount: stage2RetryCount }
     log('Stage 2 完成: ' + researchReportPath)
   } else {
@@ -381,7 +412,7 @@ async function main() {
     }
 
     // Stage 3b: 质量门控
-    var stage3bResult = await runStage3b(patchedReportPath)
+    var stage3bResult = await runStage3b(patchedReportPath, stage2ArtifactsDir)
     var gateStatus = 'PASS'
     if (stage3bResult && stage3bResult.gate_status) {
       gateStatus = stage3bResult.gate_status
@@ -432,7 +463,7 @@ async function main() {
     } else {
       // CONDITIONAL 或 FAIL: 进入修补 DAG
       log('Stage 3c: gate_status=' + gateStatus + ', 进入修补 DAG')
-      var stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath)
+      var stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath, stage2ArtifactsDir)
 
       if (!stage3cResult) {
         stages.stage3c = { status: 'ERROR', error: 'stage3c returned null/undefined' }
@@ -497,7 +528,7 @@ async function main() {
           if (budgetCheck) break
 
           // 重新跑 Stage 3b
-          stage3bResult = await runStage3b(patchedReportPath)
+          stage3bResult = await runStage3b(patchedReportPath, stage2ArtifactsDir)
           if (stage3bResult && stage3bResult.gate_status) {
             gateStatus = stage3bResult.gate_status
             qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
@@ -509,7 +540,7 @@ async function main() {
           }
 
           // 重新跑 Stage 3c
-          stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath)
+          stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath, stage2ArtifactsDir)
           if (!stage3cResult) {
             stages.stage3c = { status: 'ERROR', error: 'stage3c returned null/undefined', retryCount: stage2RetryCount }
             finalGateStatus = gateStatus
