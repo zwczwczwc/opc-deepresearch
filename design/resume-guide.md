@@ -4,7 +4,7 @@
 **最后更新**：2026-07-25
 **当前分支**：`feat/dag-pipeline`（DAG 化开发分支，已 push GitHub）
 **GitHub**：https://github.com/zwczwczwc/opc-deepresearch（public，gh cli 认证 zwczwczwc）
-**最新 commit**：`e9df74b`（feat: P1+P2 修复 — null 防御 + SYS-4~7 内容层 + SKILL.md 11 项结构层）
+**最新 commit**：`63704d8`（feat: run-dag.js 适配 SKILL.md 交付层级 v2 — 诚实标注纯 DAG 边界）
 
 ---
 
@@ -63,6 +63,13 @@
 - 结构层修复（SKILL.md 11 项）：SCQA/ES合并/Taxonomy/Limitations/成本方法论/Future Outlook 等，通用化处理，不改 workflow.js
 - 端到端验证：p1-verify-20260725，DONE，36 agents，quality-gate PASS/100，cite_pairs 0→21
 - commit e9df74b 已 push feat/dag-pipeline
+
+**阶段 N：run-dag.js 适配 SKILL.md 新结构**（本会话，**已完成+验收 PASS**，commit 63704d8）
+- 第一性原理：适配交付层级 v2 到纯 DAG 模式，映射结构层（沟通叙事）；诚实标注"不生成 decision-brief"的设计边界（设计决策 5），未偏离
+- 5 项改动：Stage 4 路径区分 L1/L2/L3 + decision-brief 占位文件 + result JSON 时序修复（Stage 5 后写入，修复 stage5ScaffoldReady 永远 false）+ buildFinalResult 扩展 + Stage 5 summary 调用
+- 4 项审查修复（code-reviewer 发现 2 MEDIUM + 4 LOW，Leader 裁决修 4 项砍 2 项）：taskType 一致性 + 返回值 decisionBriefPath + summary 失败状态 + L1 字段整洁
+- 端到端验证：verify-stage4-20260725，36 agents/0 error，L2/L3 输出 final-report(97KB) + decision-brief 占位 + result JSON（deliveryVersion='2'/REQUIRES_LEADER）
+- commit 63704d8 已 push feat/dag-pipeline
 
 ---
 
@@ -156,12 +163,12 @@
 - **SYS-5 ESCALATE**：gate PASS 未进修补，挑战路径未触发（代码层 3 层闭环验证通过）
 - **SYS-4 不确定性范围 ±**：final-report 未见显式 ± 标注（加权+依据已体现，± 未充分落地）
 
-### P1 新增 gap（阶段 M 发现）
-- **SKILL.md 新结构 vs run-dag.js 实现不一致**：SKILL.md 新增 Stage 3 Step 4.5（Leader 组装 11 节报告）和 Stage 4 交付层级 v2（decision-brief），但 run-dag.js 纯 DAG 模式未适配，产出仍是旧结构。需后续 run-dag.js 适配工作。
+### P1 新增 gap（阶段 M 发现，阶段 N 已修复）
+- ✅ **SKILL.md 新结构 vs run-dag.js 实现不一致**：阶段 N 已修复（commit 63704d8）。run-dag.js 适配交付层级 v2，L2/L3 输出 final-report + decision-brief 占位 + result JSON 扩展字段，诚实标注纯 DAG 边界
 
-### P2 结构层固化（阶段 M 已完成 SKILL.md 11 项）
+### P2 结构层固化（阶段 M+N 已完成）
 - ✅ SKILL.md 改造 11 项变更（commit e9df74b）
-- 待办：run-dag.js 适配 SKILL.md 新结构（见上 gap）
+- ✅ run-dag.js 适配 SKILL.md 新结构（commit 63704d8，见阶段 N）
 
 ### P3 第二阶段可重复性（暂缓）
 - P0-F 输入快照机制 + P0-C2 跨时间变化溯源
@@ -199,6 +206,8 @@
   - SYS-5 修复时 prompt 层定义了 ESCALATE 返回值，但 Leader review 发现 stage3c 主流程未处理（当普通失败 break），导致升级未闭环——已派 haiku 补全 ESCALATE→NEEDS_STAGE2_REBUILD 映射。教训：新增状态返回值必须验证主流程闭环，不能只看 prompt 定义
   - 端到端首次失败 RA-MERGE "error decoding response body"，派 debugger 诊断根因（LLM 端点大上下文间歇性故障，与修复无关），未盲目重跑——否定性结论必须查证根因
   - 端到端验证发现 quality-gate 报 PASS/100 满分，Leader 查证两个 quality-gate-summary.json（qa-output PASS/100 针对 final-report，independence-output FAIL/43.6 针对中间报告），确认 PASS 真实——满分结论必须查证，不能照单全收
+- **阶段 N（本会话新增）**：
+  - code-implementer 第二次任务（修复 4 项审查问题）声称 DONE，实际 4 项 Edit 全部未落地（疑似只 Read 未 Edit 或 Edit 静默失败未报告）。node --check 通过（因为没改），语法检查无法发现"声称改了实际没改"。Leader grep 标记发现全不存在，亲自 Edit 修复。教训：Edit 类操作验收必须 grep 关键标记确认落地，不能只做语法检查或看 agent 自述
 - **核心**：review 不是可选步骤；委托是手段，验收才是目的；方向偏离比执行偏差危害更大；否定性结论必须查证根因；满分/异常结论必须查证；新增状态返回值必须验证闭环
 
 ---
@@ -219,4 +228,4 @@
 
 ---
 
-*本指南基于第一性原理。阶段 M P1+P2 修复已完成验收（commit e9df74b push feat/dag-pipeline），端到端验证通过（cite_pairs 0→21, PASS/100）。后续：run-dag.js 适配 SKILL.md 新结构 + 未充分验证项 + P3 可重复性。*
+*本指南基于第一性原理。阶段 N run-dag.js 适配 SKILL.md 交付层级 v2 已完成验收（commit 63704d8 push feat/dag-pipeline），端到端验证通过（L2/L3 输出 final-report + decision-brief 占位 + result JSON 扩展字段）。后续：未充分验证项（L1 路径/Stage 5 deep tier 完整流程）+ P3 可重复性。*
