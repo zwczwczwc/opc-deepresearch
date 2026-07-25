@@ -101,6 +101,7 @@ function resolveTier(plan) {
 }
 
 function buildFinalResult(stages, overallStatus, errorMessage, reportPath, stage5Ready) {
+  var effectiveType = taskType || 'L2'
   var result = {
     status: overallStatus,
     runId: runId,
@@ -108,13 +109,19 @@ function buildFinalResult(stages, overallStatus, errorMessage, reportPath, stage
     resultJsonPath: outputDir + '/result-' + runId + '.json',
     stages: stages,
     stage5ScaffoldReady: stage5Ready || false,
-    taskType: taskType || 'L2',
+    taskType: effectiveType,
     tier: tier || 'standard',
     budget: {
       limit: budget.limit_usd,
       spent: budget.spent_usd,
       remaining: budget.limit_usd - budget.spent_usd
     }
+  }
+  // L2/L3 扩展字段 (交付层级 v2)
+  if (effectiveType === 'L2' || effectiveType === 'L3') {
+    result.deliveryVersion = '2'
+    result.decisionBriefGeneration = 'REQUIRES_LEADER'
+    result.decisionBriefPath = outputDir + '/decision-brief-' + runId + '.md'  // 与 resultJson 一致 (修复 MEDIUM #2)
   }
   if (errorMessage) {
     result.error = errorMessage
@@ -131,6 +138,7 @@ async function main() {
 
   var plan = resolveResearchPlan()
   var effectiveTaskType = resolveTaskType(plan)
+  taskType = effectiveTaskType  // 同步全局变量, 确保 buildFinalResult 与 resultJson 的 taskType 一致 (修复 MEDIUM #1)
   var effectiveTier = resolveTier(plan)
   var ARTIFACTS_DIR = artifactsBase + '/' + runId
 
@@ -568,7 +576,16 @@ async function main() {
     patchedReportPath = researchReportPath
   }
 
-  var finalReportOutputPath = outputDir + '/report-' + runId + '.md'
+  var finalReportOutputPath
+  var decisionBriefOutputPath = null
+  if (effectiveTaskType === 'L2' || effectiveTaskType === 'L3') {
+    // 纯 DAG 模式: final-report 为主交付 (因不生成 decision-brief)
+    finalReportOutputPath = outputDir + '/final-report-' + runId + '.md'
+    decisionBriefOutputPath = outputDir + '/decision-brief-' + runId + '.md'
+  } else {
+    // L1: 保持现有路径
+    finalReportOutputPath = outputDir + '/report-' + runId + '.md'
+  }
   var resultJsonOutputPath = outputDir + '/result-' + runId + '.json'
 
   try {
@@ -581,41 +598,31 @@ async function main() {
       { model: 'haiku', effort: 'low' }
     )
 
-    // 构建 result JSON (按 SKILL.md L660-695 格式)
-    var overallStatus = 'DONE'
-    if (stages.stage3c.status === 'DONE_WITH_CONCERNS' || finalGateStatus === 'FAIL') {
-      overallStatus = 'DONE_WITH_CONCERNS'
-    }
-    if (stages.stage2.status === 'ERROR' || stages.stage3.status === 'ERROR') {
-      overallStatus = 'ERROR'
-    }
-
-    var resultJson = {
-      runId: runId,
-      status: overallStatus,
-      topic: question,
-      stages: stages,
-      reportPath: finalReportOutputPath,
-      artifactsDir: ARTIFACTS_DIR,
-      taskType: effectiveTaskType,
-      tier: effectiveTier,
-      enableDebate: enableDebate,
-      budget: {
-        limit: budget.limit_usd,
-        spent: budget.spent_usd,
-        remaining: budget.limit_usd - budget.spent_usd
-      },
-      createdAt: runId
+    // L2/L3: 生成 decision-brief 占位文件 (诚实标注纯 DAG 边界)
+    if (decisionBriefOutputPath) {
+      var placeholderContent = '# Decision Brief (待 Leader opus 生成)\n\n' +
+        '> **纯 DAG 模式（run-dag.js）不生成 decision-brief.md**\n>\n' +
+        '> decision-brief 生成依赖 Leader opus 高阶推理（Cynefin 情境诊断 + EtD 12 准则评估 + 三层阅读模型叙事），属设计决策 5 的有意边界（Stage 5 高阶推理不 DAG 化）。\n\n' +
+        '## 如何获取完整决策建议\n\n' +
+        '由 Leader opus 主会话基于以下 scaffold 产物接手生成：\n' +
+        '- decision-context.json（决策上下文）\n' +
+        '- etd-assessment.json（EtD 评估框架）\n' +
+        '- decision-gate-summary.json（汇总）\n\n' +
+        '## 当前纯 DAG 模式已交付\n\n' +
+        '- final-report-' + runId + '.md（结构化研究报告，含 Findings / Recommendations / Risk Register / Revision Log）\n\n' +
+        '---\n\ndecisionBriefGeneration: REQUIRES_LEADER'
+      await agent(
+        '用 Write 工具把以下内容写入文件 ' + decisionBriefOutputPath + '\n\n' +
+        placeholderContent + '\n\n不要添加任何解释或 markdown 包裹',
+        { model: 'haiku', effort: 'low' }
+      )
     }
 
-    // 写入 result JSON
-    await agent(
-      '用 Write 工具把以下 JSON 写入文件 ' + resultJsonOutputPath + '\n\n' +
-      JSON.stringify(resultJson, null, 2) + '\n\n不要添加任何解释或 markdown 包裹',
-      { model: 'haiku', effort: 'low' }
-    )
-
-    stages.stage4 = { status: 'DONE' }
+    var stage4Result = { status: 'DONE', reportPath: finalReportOutputPath }
+    if (decisionBriefOutputPath) {
+      stage4Result.decisionBriefPath = decisionBriefOutputPath
+    }
+    stages.stage4 = stage4Result
     log('Stage 4 完成: ' + finalReportOutputPath)
   } catch (e) {
     stages.stage4 = { status: 'ERROR', error: e.message }
@@ -645,6 +652,22 @@ async function main() {
         stage5ScaffoldReady = true
         stages.stage5 = { status: 'SCAFFOLD_READY', taskType: effectiveTaskType }
         log('Stage 5 scaffold 完成')
+
+        // summary 汇总 (可选, 失败不中断)
+        try {
+          await agent(
+            '用 Bash 工具执行以下命令:\n\n' +
+            'python3 /home/Projecrt/opc-deepresearch/decision-gate.py --mode summary \\\n' +
+            '  --output-dir ' + ARTIFACTS_DIR + '\n\n' +
+            '确认 ' + ARTIFACTS_DIR + '/decision-gate-summary.json 已生成。失败则记录但不中断。',
+            { model: 'haiku', effort: 'low' }
+          )
+          log('Stage 5 summary 完成')
+        } catch (summaryErr) {
+          log('Stage 5 summary 失败 (不影响 scaffold): ' + summaryErr.message)
+          stages.stage5.summaryFailed = true
+          stages.stage5.summaryError = summaryErr.message
+        }
       } catch (e) {
         stages.stage5 = { status: 'ERROR', error: e.message, taskType: effectiveTaskType }
         log('Stage 5 scaffold 失败: ' + e.message)
@@ -658,6 +681,51 @@ async function main() {
 
   budgetCheck = checkBudget('Stage 5', 0.3)
   // Stage 5 后预算超限不影响返回值 (scaffold 已完成)
+
+  // ===== 构建 + 写入 result JSON (Stage 5 后, 含所有字段) =====
+  var overallStatus = 'DONE'
+  if (stages.stage3c.status === 'DONE_WITH_CONCERNS' || finalGateStatus === 'FAIL') {
+    overallStatus = 'DONE_WITH_CONCERNS'
+  }
+  if (stages.stage2.status === 'ERROR' || stages.stage3.status === 'ERROR') {
+    overallStatus = 'ERROR'
+  }
+
+  var resultJson = {
+    runId: runId,
+    status: overallStatus,
+    topic: question,
+    stages: stages,
+    reportPath: finalReportOutputPath,
+    artifactsDir: ARTIFACTS_DIR,
+    taskType: effectiveTaskType,
+    tier: effectiveTier,
+    enableDebate: enableDebate,
+    budget: {
+      limit: budget.limit_usd,
+      spent: budget.spent_usd,
+      remaining: budget.limit_usd - budget.spent_usd
+    },
+    stage5ScaffoldReady: stage5ScaffoldReady,
+    createdAt: runId
+  }
+
+  // L2/L3 扩展字段 (交付层级 v2)
+  if (effectiveTaskType === 'L2' || effectiveTaskType === 'L3') {
+    resultJson.deliveryVersion = '2'
+    resultJson.decisionBriefPath = decisionBriefOutputPath
+    resultJson.decisionBriefGeneration = 'REQUIRES_LEADER'
+  }
+
+  try {
+    await agent(
+      '用 Write 工具把以下 JSON 写入文件 ' + resultJsonOutputPath + '\n\n' +
+      JSON.stringify(resultJson, null, 2) + '\n\n不要添加任何解释或 markdown 包裹',
+      { model: 'haiku', effort: 'low' }
+    )
+  } catch (e) {
+    log('result JSON 写入失败 (不影响返回): ' + e.message)
+  }
 
   // ===== 最终返回 =====
   log('========== OPC DeepResearch 端到端 DAG 完成 ==========')
