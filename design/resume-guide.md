@@ -1,10 +1,10 @@
 # OPC DeepResearch 优化 — Resume Guide
 
 **用途**：上下文压缩后的恢复指南。压缩后用此文档恢复上下文。
-**最后更新**：2026-07-25
+**最后更新**：2026-07-26
 **当前分支**：`feat/dag-pipeline`（DAG 化开发分支，已 push GitHub）
 **GitHub**：https://github.com/zwczwczwc/opc-deepresearch（public，gh cli 认证 zwczwczwc）
-**最新 commit**：`63704d8`（feat: run-dag.js 适配 SKILL.md 交付层级 v2 — 诚实标注纯 DAG 边界）
+**最新 commit**：`f2b3713`（fix: 修复质量门控路径不一致 + 移除 schema 依赖 P2）
 
 ---
 
@@ -70,6 +70,14 @@
 - 4 项审查修复（code-reviewer 发现 2 MEDIUM + 4 LOW，Leader 裁决修 4 项砍 2 项）：taskType 一致性 + 返回值 decisionBriefPath + summary 失败状态 + L1 字段整洁
 - 端到端验证：verify-stage4-20260725，36 agents/0 error，L2/L3 输出 final-report(97KB) + decision-brief 占位 + result JSON（deliveryVersion='2'/REQUIRES_LEADER）
 - commit 63704d8 已 push feat/dag-pipeline
+
+**阶段 O：质量门控路径+schema 修复（P2）**（本会话，**已完成+验收 PASS**，commit f2b3713）
+- 第一性原理：质量门控真实执行保障证据强度（内容层），未偏离
+- 根因（debugger 审计 + Leader 查证）：runStage3b sourcesDir 指向 /tmp/shared/.../artifacts（不存在），实际源报告在 /tmp/opc-artifacts/{runId}/。quality-gate.py 检测 sources 不存在 → sys.exit(1) → 质量门控静默失败，qa-output/ 从未创建，gateStatus 降级 CONDITIONAL/0。schema 偶发失败是表象
+- 层 1 路径统一：main() 增加 stage2ArtifactsDir（从 stage2Result.artifactsDir 赋值），runStage3b/3c sourcesDir 改用它（3 级 fallback），4 个调用点传参
+- 层 2 移除 schema：runStage3b 重写 3-step（haiku 执行 quality-gate.py + haiku cat 读文件 + 代码 JSON.parse），消除 LLM 数据提取不可靠性
+- 端到端验证：verify-p2-20260726，stage3b DONE/PASS/98.8（修复前 DONE_WITH_CONCERNS/CONDITIONAL/0），qa-output/ 创建（cite-check 33 pairs/independence 19 源/lint 0 error）
+- commit f2b3713 已 push feat/dag-pipeline
 
 ---
 
@@ -208,6 +216,9 @@
   - 端到端验证发现 quality-gate 报 PASS/100 满分，Leader 查证两个 quality-gate-summary.json（qa-output PASS/100 针对 final-report，independence-output FAIL/43.6 针对中间报告），确认 PASS 真实——满分结论必须查证，不能照单全收
 - **阶段 N（本会话新增）**：
   - code-implementer 第二次任务（修复 4 项审查问题）声称 DONE，实际 4 项 Edit 全部未落地（疑似只 Read 未 Edit 或 Edit 静默失败未报告）。node --check 通过（因为没改），语法检查无法发现"声称改了实际没改"。Leader grep 标记发现全不存在，亲自 Edit 修复。教训：Edit 类操作验收必须 grep 关键标记确认落地，不能只做语法检查或看 agent 自述
+- **阶段 O（本会话新增）**：
+  - error-detective 诊断 schema 失败根因为"schema 语义鸿沟"（表象），Leader 查证文件系统实际状态（qa-output 不存在 + independence-output 时间戳矛盾）+ 读代码（workflow.js L2434 + 路径定义），发现更根本根因是 sourcesDir 路径错误。派 debugger 系统审计确认。教训：agent 诊断结论必须查证根因+交叉验证，不能照单全收——error-detective 诊断了表象漏了根因，若照单全收只修 schema，质量门控仍失效
+  - dzhng 降级误判：环境检查 agent 只试 GET 端点（全 404），但 dzhng 是 POST-only API，GET 404 是 Express 默认。派 agent 测 POST /api/research 确认可用。教训：否定性结论（降级/不可用）必须查证根因，POST-only API 漏测 POST 会误判
 - **核心**：review 不是可选步骤；委托是手段，验收才是目的；方向偏离比执行偏差危害更大；否定性结论必须查证根因；满分/异常结论必须查证；新增状态返回值必须验证闭环
 
 ---
@@ -228,4 +239,4 @@
 
 ---
 
-*本指南基于第一性原理。阶段 N run-dag.js 适配 SKILL.md 交付层级 v2 已完成验收（commit 63704d8 push feat/dag-pipeline），端到端验证通过（L2/L3 输出 final-report + decision-brief 占位 + result JSON 扩展字段）。后续：未充分验证项（L1 路径/Stage 5 deep tier 完整流程）+ P3 可重复性。*
+*本指南基于第一性原理。阶段 O 质量门控路径+schema 修复已完成验收（commit f2b3713 push feat/dag-pipeline），端到端验证通过（stage3b PASS/98.8，qa-output 真实创建）。后续：P0 teammate SOP 端到端验证（95% 质量模式 + decision-brief 生成）。*
