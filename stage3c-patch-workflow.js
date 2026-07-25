@@ -306,6 +306,22 @@ function buildPatcherPrompt(opts) {
     '6. **composite_score_below_60** (综合评分 < 60):\n' +
     '   - 注意: 这是 FAIL 条件之一。如果 gate_status 是 CONDITIONAL 但 composite_score < 60，\n' +
     '     说明其他检查通过但综合评分低。集中修补 cite+lint 的高扣分项。\n\n' +
+    '7. **conclusion_challenge** (CONDITIONAL 且 DA 发现致命逻辑缺陷时):\n' +
+    '   - 触发条件：gate_status=CONDITIONAL 且 quality-gate 报告中 DA findings 含 critical 级逻辑缺陷\n' +
+    '     （如因果混淆/幸存者偏差/外推谬误/框架假设错误）\n' +
+    '   - 修补方式：不装饰化加注，而是质疑结论本身——在报告开头显式标注 "结论存疑"\n' +
+    '     + 列出致命缺陷（引用 DA findings 具体条目）\n' +
+    '     + 建议降级结论置信度或回 Stage 2 重新研究\n' +
+    '   - 不直接推翻结论（推翻是 Stage 2 的职责），但必须显式标注存疑而非加限定词掩盖\n' +
+    '   - 此修补类型为可选触发：仅当 DA 确实发现致命逻辑缺陷时启用，非每次修补都执行\n\n' +
+    '## 致命缺陷升级机制（新增）\n\n' +
+    '修补过程中若发现以下情况，必须停止修补并升级回 Stage 2（不装饰化）：\n' +
+    '1. DA 未捕获的致命逻辑缺陷（修补时新发现）\n' +
+    '2. 核心结论的关键证据全部失效（非个别引用问题）\n' +
+    '3. 框架假设被证伪（Stage 1 假设错误）\n\n' +
+    '升级方式：patcher 不完成修补，写入 patch-log 标注 "ESCALATE_TO_STAGE2" + 升级原因\n' +
+    '  + 发现的致命缺陷详情，返回 { status: \'ESCALATE\', reason: \'...\' }\n' +
+    '  由上层 Stage 3c 主流程处理升级请求。\n\n' +
     '## 修补约束\n\n' +
     '1. **不重写全篇**: 只修改问题区域，保持报告原有结构和风格\n' +
     '2. **保留非门控相关内容**: 不修改与 gate_failures 无关的内容\n' +
@@ -313,7 +329,9 @@ function buildPatcherPrompt(opts) {
     '4. **Appendix D 完整性**: 修补后确保 Appendix D 包含所有引用的结构化信息\n' +
     '5. **置信度标注**: 修补后报告末尾标注置信度 moderate (CONDITIONAL 修补后上限)\n' +
     '6. **gate 发现问题标注**: 在报告开头或结尾显式标注 gate 发现 (如 "质量门控: CONDITIONAL — cite_total_pairs=15，低于 20 阈值，已修补")\n' +
-    '7. **不引入新错误**: 修补一个问题时不要破坏其他正确的内容\n\n' +
+    '7. **不引入新错误**: 修补一个问题时不要破坏其他正确的内容\n' +
+    '8. **反证非装饰化**: 修补不可用加限定词/备注方式掩盖结论缺陷。若结论本身有问题，必须走挑战路径或升级机制，不可"在框架内加注"\n' +
+    '9. **修补边界**: 修补是质量门控后的精修，非重新研究。全面挑战结论走升级机制，不自行重做\n\n' +
     '## 产出要求\n\n' +
     '1. **修补报告**: 用 Write 写入 ' + opts.patchedReportPath + ' (修补后的完整报告)\n' +
     '2. **修补日志**: 用 Write 写入 ' + opts.patchLogPath + '，格式:\n' +
@@ -527,6 +545,28 @@ async function main() {
       }),
       { model: 'sonnet', effort: 'high', schema: PATCHER_RESULT_SCHEMA }
     )
+
+    if (patcherResult.status === 'ESCALATE') {
+      log('第 ' + currentRound + ' 轮修补发现致命缺陷，升级回 Stage 2: ' + (patcherResult.reason || '未说明'))
+      saveCheckpoint('phase2-patch-round-' + currentRound + '-escalate', {
+        round: currentRound,
+        reason: patcherResult.reason || '致命缺陷升级',
+        patcherStatus: 'ESCALATE'
+      })
+      log('========== OPC Stage 3c 修补 DAG 完成 (致命缺陷升级) ==========')
+      return {
+        status: 'NEEDS_STAGE2_REBUILD',
+        patchedReportPath: PATCHED_REPORT_PATH,
+        patchLogPath: PATCH_LOG_PATH,
+        finalGateStatus: 'FAIL',
+        confidenceLevel: 'low',
+        patchRoundsUsed: currentRound,
+        qualityGateSummaryPath: QA_OUTPUT_DIR + '/quality-gate-summary.json',
+        gateFailures: currentGateFailures,
+        allPatches: allPatches,
+        message: '修补发现致命缺陷（' + (patcherResult.reason || '未说明') + '），升级回 Stage 2 重建。'
+      }
+    }
 
     if (patcherResult.status !== 'DONE' && patcherResult.status !== 'DONE_WITH_CONCERNS') {
       log('第 ' + currentRound + ' 轮修补失败，退出循环')

@@ -991,14 +991,26 @@ async function main() {
   // 注意: 3 个 agent 之间无依赖，顺序调用不影响结果正确性
   log('  -> 启动 rw-qr1 (Blue Team)...')
   var qr1Result = await agent(qr1Prompt, { model: 'sonnet', schema: RW_REVIEWER_SCHEMA })
+  if (!qr1Result) {
+    log('  rw-qr1: agent 返回 null，构造 ERROR fallback')
+    qr1Result = { status: 'ERROR', mdFilePath: null, keyFields: { criticalCount: 0, highCount: 0, totalFindingCount: 0 }, error: 'agent 返回 null（LLM 端点可能故障）' }
+  }
   log('  rw-qr1 完成: ' + (qr1Result.status || 'UNKNOWN'))
 
   log('  -> 启动 rw-da (Devil\'s Advocate)...')
   var daResult = await agent(daPrompt, { model: 'sonnet', schema: RW_REVIEWER_SCHEMA })
+  if (!daResult) {
+    log('  rw-da: agent 返回 null，构造 ERROR fallback')
+    daResult = { status: 'ERROR', mdFilePath: null, keyFields: { criticalCount: 0, highCount: 0, totalFindingCount: 0 }, error: 'agent 返回 null（LLM 端点可能故障）' }
+  }
   log('  rw-da 完成: ' + (daResult.status || 'UNKNOWN'))
 
   log('  -> 启动 rw-premortem...')
   var premortemResult = await agent(premortemPrompt, { model: 'sonnet', schema: RW_REVIEWER_SCHEMA })
+  if (!premortemResult) {
+    log('  rw-premortem: agent 返回 null，构造 ERROR fallback')
+    premortemResult = { status: 'ERROR', mdFilePath: null, keyFields: { criticalCount: 0, highCount: 0, totalFindingCount: 0 }, error: 'agent 返回 null（LLM 端点可能故障）' }
+  }
   log('  rw-premortem 完成: ' + (premortemResult.status || 'UNKNOWN'))
 
   log('Phase 1: 3 reviewer 完成')

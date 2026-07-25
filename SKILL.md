@@ -721,7 +721,54 @@ Leader 执行：
 4. 少数派意见：被驳回但仍有价值的观点以脚注/附录保留
 5. 不确定性标注：无法解决的争议明确标注
 
-**裁决产出格式**：`final-report.md`（含 Adjudication Summary / Revision Log / 最终报告正文 / Risk Register / Resolution of Reviewer Disputes / Minority Opinions / Unresolved Issues）
+**裁决产出格式**：Leader 产出两份文件：
+
+1. **`final-report.md`**（面向读者的咨询报告，采用"基于系统调研的咨询报告"结构。本次优化为结构层优化 v2——以决策者阅读体验为中心的叙事化组织，不改变 Findings 核心内容）：
+
+   **L2/L3 任务** final-report.md（面向读者的咨询报告，11 节）：
+   1. **决策背景与问题（SCQA）**：S(Situation 行业背景 2-3 句) -> C(Complication 复杂性 2-3 句) -> Q(决策问题 1 句) -> A(指向 ES)。L2/L3 用"决策问题"，L1 用"研究问题"。嵌入 successCriteria 四维度映射表
+   2. **Executive Summary**（合并 ES，5 部分，<=40 行 Markdown，FK Grade <=12）：核心结论(1 段) / 核心理由 3 条(表格化，每条 1 句) / 精简反事实决策树(3 分支) / 置信度与关键条件 / 阅读路径(3 行，分别面向决策者/技术评估者/初学者)
+   3. **Taxonomy**（分类体系）：框架-维度归属矩阵 + MECE 边界声明 + 四步筛选流程。通用机制（适用于任何课题）：维度提取 -> 归属矩阵构造 -> MECE 自检(0 框架有 >=2 primary 归属，每维度 >=2 框架有 primary 归属) -> 筛选流程。特定维度作为示例标注（如 LLM 推理框架可按：内存管理/调度/量化/架构演进分类），不硬编码
+   4. **Findings 1-N**（金字塔结构，保持原有内容深度）
+   5. **反事实分析**（两层）：ES 层抽象决策树(3 分支，负载类型/场景分叉) + Finding 层完整四场景反事实分析(含切换触发条件)
+   6. **Recommendations**（决策门 + 路线图 + 风险融入）：CRITICAL/HIGH 风险详细描述，MEDIUM/LOW 风险以表格融入对应建议
+   7. **Discussion & Limitations**（9 项局限性，PRISMA Item 23a 合规）：证据范围 3 项 + 方法 3 项 + 分析 3 项。7+2 分类：7 项不影响推荐方向(附平衡表述"但这不影响推荐结论")，2 项可能影响推荐(V0 弃用时间线不确定/缓解策略未压力测试，诚实承认)
+   8. **Future Outlook**（前瞻性趋势，硬上限：<=50 行 Markdown 且 <=Recommendations 行数的 50%，取较严者）：定位"前瞻性趋势"非"学术研究路线图"
+   9. **成本方法论**（TCO 公式 + 假设声明 + 降级路径）：通用 TCO 公式 + 假设声明 + "客户需用自身参数代入"。参考范围表作为示例结构（"参考范围表格式如下，客户需用自身参数代入"），不硬编码特定价格。降级路径：若 3 个主要数据源中 >=2 个不可得 -> 降级为"纯方法论无参考范围"
+   10. **Appendix A: 基础概念教程**（原第 0 章，保留教学价值，不占正文）
+   11. **Appendix B-F**（原有附录）
+
+   **L1 任务** final-report.md（知识综述，7 节，不含决策导向内容）：
+   1. 研究背景与问题（SCQA 简化，Situation + Question，Q 为"研究问题"非"决策问题"，不含 Answer）
+   2. Executive Summary（合并 ES，核心结论改为"关键发现"，不含反事实决策树）
+   3. Taxonomy（如有框架/方案对比；若无，标注"不适用"）
+   4. Findings 1-N（金字塔结构，保持原有内容）
+   5. Discussion & Limitations（7 项局限性：证据范围 3 + 方法 2 + 分析 2，不含"对推荐结论的影响"）
+   6. Future Outlook（前瞻性趋势，可适当展开）
+   7. Appendix A-F（原有附录 + 基础概念教程）
+
+   L1 与 L2/L3 的结构差异：L1 不含反事实分析、Recommendations、成本方法论（决策导向内容）；L1 SCQA 不含 Answer（L1 不提供决策建议）；L1 ES 不含反事实决策树（无决策所以无分叉）；L1 Limitations 不含"对推荐结论的影响"字段（L1 无推荐）。
+
+2. **`internal-qa-log.md`**（内部 QA 文档，新）：含 Adjudication Summary / Revision Log / Resolution of Reviewer Disputes / Minority Opinions / Unresolved Issues。流程产物移入此文件，不占 final-report.md 正文。
+
+#### Step 4.5: 结构重组（Leader 组装 11 节报告）
+
+Leader 在 Stage 3 辩论裁决完成后，执行结构重组子步骤，将裁决产物组装为 11 节咨询报告：
+
+1. **SCQA + ES 撰写**（Leader opus 主会话）：基于 Stage 0 research-plan.json 的 decisionContext + final-report 核心发现，撰写 SCQA 决策背景和 Executive Summary。SCQA 的 Q 要素：L2/L3 用"决策问题"，L1 用"研究问题"（简化，不含 Answer 指向）
+2. **Taxonomy 构造**（Leader opus 主会话）：
+   - 从 Findings 提取框架/方案的关键差异维度
+   - 构造归属矩阵（框架 x 维度，标注 primary/secondary/null）
+   - MECE 自检：0 框架有 >=2 primary 归属 + 每维度 >=2 框架有 primary 归属
+   - 边缘案例（如跨维度概念）标为 secondary，声明处理规则
+   - 若 Findings 中无框架对比内容（Taxonomy 无法构造），标注"本章节因原料不足暂缺，待下一轮研究补充"，不编造内容
+3. **Limitations 合成**（Leader opus 主会话）：从 internal-qa-log.md 的 Unresolved Issues + Stage 3 审查发现 + Findings 各节局限性标注中提取，按 9 项分类（证据范围 3 + 方法 3 + 分析 3），区分 7+2（不影响/可能影响推荐）。来源：Stage 3 rw-qr1/rw-da/rw-premortem 审查发现 + Findings 各节局限性标注
+4. **成本方法论构造**（Leader opus 主会话）：基于 Findings 中的成本相关数据 + 公开数据源，构造 TCO 公式和参考范围表。降级路径：若主要数据源不可得 -> 降级为纯方法论
+5. **Future Outlook 展开**（Leader opus 主会话）：从 Findings 中提取前瞻性趋势，展开但不超过 Recommendations 50% 硬上限
+6. **Appendix A 整理**（Leader opus 主会话）：将原第 0 章基础概念教程移至 Appendix A，保留教学价值但不占正文
+7. **风险融入 Recommendations**（Leader opus 主会话）：将 internal-qa-log.md 的 Risk Register 融入 Recommendations 各节：CRITICAL/HIGH 风险详细描述，MEDIUM/LOW 风险以表格融入对应建议，不破坏建议结构
+
+**原料不足处理**：若 RW 报告原料不足导致新章节内容空洞（Taxonomy/Limitations/SCQA/成本），Leader 标注"暂缺"不编造，在 internal-qa-log.md 中记录原料不足的具体原因
 
 ### 关键约束
 - 辩论 2 轮硬上限
@@ -733,18 +780,67 @@ Leader 执行：
 ### 产出
 - `rw-qr1.md` / `rw-da.md` / `rw-premortem.md`（3 个独立审查报告）
 - `rw-debate-log.md`（辩论记录）
-- `final-report.md`（最终报告，含修订日志 + 风险登记册 + 少数派意见）
+- `final-report.md`（最终报告，11 节面向读者的咨询报告结构）
+- `internal-qa-log.md`（内部 QA 文档，含修订日志 + 风险登记册 + 少数派意见）
 
 ---
 
 ## Stage 4: 输出
 
-**目标**：将最终报告和元数据写入输出目录，向用户报告。
+**目标**：将决策建议（主交付）和最终报告（附件）写入输出目录，向用户报告。交付层级 v2：L2/L3 以 decision-brief 为主交付（决策者 30 秒获取核心建议），final-report 降为附件（完整研究细节供深度阅读）；L1 任务保持原有逻辑（final-report 为主交付，不含决策建议）。
+
+### 交付层级（v2）
+
+OPC 顾问价值 = 决策建议质量（内容）+ 沟通叙事（结构）。交付层级 v2 基于三层阅读模型（C-1 叙事设计）：
+- **30 秒层（decision-brief TL;DR）**：决策者快速获取核心结论和建议
+- **2 分钟层（decision-brief 正文 + 决策要素卡片）**：理解决策逻辑和关键权衡
+- **10 分钟层（final-report 附件）**：完整研究细节、数据、方法论
+
+| 层级 | L2/L3 主交付 | L2/L3 附件 | L1 主交付 |
+|------|-------------|-----------|----------|
+| 文件 | `decision-brief-{runId}.md` | `attachments/final-report-{runId}.md` | `report-{runId}.md` |
+| 定位 | 决策建议（金字塔结论先行） | 完整研究报告（11 节） | 知识综述（7 节） |
+| 阅读时间 | 30 秒-2 分钟 | 10 分钟+ | 10 分钟+ |
+
+L1 任务不受交付层级 v2 影响——L1 为知识综述类，不含决策建议，final-report 即主交付。
 
 ### 操作流程
 
+**L2/L3 任务**：
+
+1. **写 decision-brief（主交付）**：将 `decision-brief.md`（Stage 5d 产出）复制/写入 `/tmp/shared/opc-output/decision-brief-{runId}.md`
+2. **写 final-report（附件）**：创建 `/tmp/shared/opc-output/attachments/` 目录，将 `final-report.md` 复制/写入 `/tmp/shared/opc-output/attachments/final-report-{runId}.md`
+3. **写 result JSON**：写入 `/tmp/shared/opc-output/result-{runId}.json`：
+   ```json
+   {
+     "runId": "opc-dr-<timestamp>",
+     "status": "DONE" | "DONE_WITH_CONCERNS",
+     "topic": "<课题>",
+     "deliveryVersion": "2",
+     "stages": {
+       "stage0": { "status": "DONE", "clarity": "clear|fuzzy" },
+       "stage1": { "status": "DONE", "frameworkCount": 3, "uncertaintyCount": <N> },
+       "stage2": { "status": "DONE|ERROR" },
+       "stage3": { "status": "DONE", "revisionCount": <N>, "riskCount": <N> }
+     },
+     "reportPath": "/tmp/shared/opc-output/attachments/final-report-{runId}.md",
+     "decisionBriefPath": "/tmp/shared/opc-output/decision-brief-{runId}.md",
+     "artifactsDir": "/tmp/shared/opc-deepresearch/{runId}/",
+     "createdAt": "<ISO timestamp>"
+   }
+   ```
+   > 方案 A/B 独立性声明：本 result JSON（方案 B，SKILL.md Stage 4）与方案 A（cli-prompt.txt）runId 不同，互不干扰。`deliveryVersion: "2"` 标识交付层级 v2 格式。
+
+4. **向用户报告**：
+   - **先报 decision-brief 路径**（`/tmp/shared/opc-output/decision-brief-{runId}.md`）作为主交付
+   - **TL;DR 摘要**（<=200 字，核心结论 + 推荐方案 + 置信度）
+   - 风险等级（CRITICAL/HIGH/MEDIUM 数量）
+   - **再提 final-report 附件**（`/tmp/shared/opc-output/attachments/final-report-{runId}.md`）供深度阅读
+
+**L1 任务**（不受交付层级 v2 影响）：
+
 1. **写最终报告**：将 `final-report.md` 复制/写入 `/tmp/shared/opc-output/report-{runId}.md`
-2. **写 result JSON**：写入 `/tmp/shared/opc-output/result-{runId}.json`：
+2. **写 result JSON**：写入 `/tmp/shared/opc-output/result-{runId}.json`（保持原 schema，不含 deliveryVersion/decisionBriefPath）：
    ```json
    {
      "runId": "opc-dr-<timestamp>",
@@ -767,12 +863,21 @@ Leader 执行：
    - 关键结论摘要（<=300 字）
    - 风险等级（CRITICAL/HIGH/MEDIUM 数量）
    - 少数派意见（如有）
+   - 说明"本任务为知识综述类，产出不含决策建议，如需决策建议请以 L2/L3 重新发起"
 
-### 任务类型路由（Stage 4 新增）
+### 飞书文档展示（可选，L2/L3）
 
-**L1 任务（纯知识综合型）**：止步于 Stage 4。final-report.md（知识图谱/情景推演）即终点，不进入 Stage 5。向用户报告时说明"本任务为知识综述类，产出不含决策建议，如需决策建议请以 L2/L3 重新发起"。
+若配置了 lark-cli 且需要飞书文档展示：
 
-**L2/L3 任务（评估+建议型/纯决策型）**：Stage 4 输出 final-report.md 后，**进入 Stage 5 决策转化层**。向用户报告时说明"研究发现已产出，正在转化为决策建议"。
+1. **认证检查**：`lark-cli auth status`，若未认证 -> 跳过飞书展示，降级为本地 markdown 输出
+2. **降级路径**：飞书不可用时自动跳过，不影响核心交付
+3. **展示内容**：decision-brief TL;DR + 决策要素卡片（<=500 字摘要），完整报告以附件链接提供
+
+### 任务类型路由
+
+**L1 任务（纯知识综合型）**：止步于 Stage 4。final-report.md（知识图谱/情景推演）即终点，不进入 Stage 5。L1 任务不受交付层级 v2 影响——final-report 仍为主交付，不含 decision-brief。
+
+**L2/L3 任务（评估+建议型/纯决策型）**：Stage 4 输出 decision-brief（主交付）+ final-report（附件）后，向用户报告核心建议。
 
 
 ---
@@ -854,27 +959,42 @@ Leader 执行：
 
 #### Step 5d: 可行方案设计 + Leader opus 裁决（第一性原理环节4+5）
 
-**Leader opus 生成 decision-brief.md**（高阶推理，决策叙事）：
+**Leader opus 生成 decision-brief.md**（高阶推理，决策叙事，三层阅读模型）：
 
-结构（金字塔结论先行 + 置信度标注）：
+**TL;DR**（<=200 字，blockquote 格式，30 秒层）：
+> **核心结论**：[1 句] **推荐方案**：[1 句] **置信度**：[高/中/低] **关键风险**：[1 句] **第一步**：[1 句可执行动作]
+
+**决策要素卡片**（6 维度表格，2 分钟层）：
+| 要素 | 内容 |
+|------|------|
+| 决策问题 | <decisionQuestion> |
+| Cynefin 情境 | <Simple/Complicated/Complex/Chaotic> |
+| 推荐方案 | <推荐方案 + 置信度> |
+| 关键权衡 | <主要机会成本/取舍> |
+| 核心假设 | <Top 2-3 关键假设> |
+| 第一步 | <具体可执行的第一步，含时间点> |
+
+**结构**（9 编号节，金字塔结论先行 + 置信度标注）：
 1. **Executive Summary**：结论先行（1 段，推荐方案 + 核心理由）
 2. **Decision Context**：Cynefin 情境诊断 + 决策问题 + decisionContext
 3. **Recommended Option**：推荐方案 + 理由（引用 EtD 评估）+ 置信度
 4. **Alternatives Considered**：备选方案 + 为何不选（含 MCDA 排序若有）
 5. **Implementation Roadmap**：第一步（具体可执行）+ 路径 + 里程碑
-6. **Risk Register**：风险 + 缓解措施 + contingency plan
+6. **Risk Register**：风险 + 缓解措施 + contingency plan。CRITICAL/HIGH 风险详细描述，MEDIUM/LOW 风险以表格融入对应建议，与 Recommendations 互补不重复
 7. **Confidence & Conditions**：置信度声明 + 关键假设 + 条件变化时的调整建议
 8. **Evidence Base**：引用 final-report.md 关键发现（带章节定位）+ 回溯 Stage 1 Issue Tree 的假说验证情况（哪些假说被证实/证伪/存疑）
+9. **Condition Snapshot**（条件变化追踪预留）：记录当前决策的关键条件快照——"本建议基于以下条件：<条件1/条件2/...>。若任一条件发生实质性变化，需重新评估。"为后续条件变化追踪和决策演化链提供基线
 
 **建议三要素**（每条建议必须含）：[做什么] + [为什么（证据）] + [怎么做的第一步]
 
-**质量约束**（参考 ai-strategy-consulting 质量约束思路，适配决策简报场景的 4 项硬约束）：
+**质量约束**（5 项硬约束，在 ai-strategy-consulting 4 项基础上新增三层阅读模型检查）：
 - 取舍段：明确"为什么不做 X"（机会成本）
 - 具象化锚点：建议须有具体数字/案例/时间点
 - 外部对标：引用 final-report.md 的外部数据
 - 置信度标注：区分高/中/低置信度（决策简报特有，顾问必须标注）
+- **三层阅读模型检查**：TL;DR 能否 30 秒独立传达核心建议？决策要素卡片能否 2 分钟理解决策逻辑？正文能否 10 分钟获得完整决策依据？
 
-> 注：ai-strategy-consulting 原版 5 项硬约束含"表格占比/散文段"（针对战略报告格式），决策简报用金字塔结构故不适用；新增"置信度标注"为决策简报特有需求。参考仓库：https://github.com/li2092/ai-strategy-consulting
+> 注：ai-strategy-consulting 原版 5 项硬约束含"表格占比/散文段"（针对战略报告格式），决策简报用金字塔结构故不适用；新增"置信度标注"和"三层阅读模型检查"为决策简报特有需求。参考仓库：https://github.com/li2092/ai-strategy-consulting
 
 #### Step 5e: 决策记录 + 汇总
 
@@ -990,7 +1110,8 @@ Leader 执行：
 | `independence-report.json` | Stage 3b | quality-gate.py | 独立性审计报告 |
 | `patched-report.md` | Stage 3c | Leader | 修补后报告（surgical Edit） |
 | `patch-log.json` | Stage 3c | Leader | 修补记录（位置 + 内容 + 理由） |
-| `final-report.md` | Stage 3 | Leader | 最终报告（修补后） |
+| `final-report.md` | Stage 3 | Leader | 最终报告（11 节面向读者的咨询报告） |
+| `internal-qa-log.md` | Stage 3 | Leader | 内部 QA 文档（含 Adjudication Summary / Revision Log / Resolution of Reviewer Disputes / Minority Opinions / Unresolved Issues） |
 | `decision-context.json` | Stage 5a | Leader + decision-gate.py | Cynefin 情境诊断（diagnosis + rationale + context_signals） |
 | `etd-assessment.json` | Stage 5b+5c | Leader + decision-gate.py | GRADE EtD-inspired 12 准则评估 + MCDA 排序（若有） |
 | `mcda-ranking.json` | Stage 5c | decision-gate.py | MCDA 定量排序（AHP 权重 + TOPSIS 排序，按需） |
@@ -1000,11 +1121,20 @@ Leader 执行：
 
 ### 最终输出目录：`/tmp/shared/opc-output/`
 
+**L2/L3 任务**（交付层级 v2）：
+
 | 文件 | 内容 |
 |------|------|
-| `report-{runId}.md` | 最终报告（从 final-report.md 复制） |
+| `decision-brief-{runId}.md` | **主交付**：决策建议（从 decision-brief.md 复制，TL;DR + 决策要素卡片 + 9 编号节） |
+| `result-{runId}.json` | 运行元数据（状态/各阶段摘要/报告路径，含 deliveryVersion: "2" + decisionBriefPath） |
+| `attachments/final-report-{runId}.md` | 附件：完整研究报告（11 节面向读者的咨询报告，从 final-report.md 复制） |
+
+**L1 任务**（不受交付层级 v2 影响）：
+
+| 文件 | 内容 |
+|------|------|
+| `report-{runId}.md` | 最终报告（7 节知识综述，从 final-report.md 复制） |
 | `result-{runId}.json` | 运行元数据（状态/各阶段摘要/报告路径） |
-| `decision-brief-{runId}.md` | 决策建议（从 decision-brief.md 复制，仅 L2/L3） |
 
 ---
 

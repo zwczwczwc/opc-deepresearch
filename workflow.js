@@ -63,7 +63,7 @@ const RA_SCHEMA = {
             type: "array",
             items: {
               type: "object",
-              required: ["sourceName", "url", "rating", "timeliness", "accessDate"],
+              required: ["sourceName", "url", "rating", "timeliness", "accessDate", "snapshotPath", "contentHash"],
               properties: {
                 sourceName: { type: "string", description: "来源名称" },
                 url: { type: "string", description: "完整 https:// URL" },
@@ -72,7 +72,10 @@ const RA_SCHEMA = {
                 timeliness: { type: "string", description: "数据时效性（如 2025-Q3）" },
                 isPrimary: { type: "boolean", description: "是否一手来源" },
                 accessDate: { type: "string", description: "访问日期 YYYY-MM-DD" },
-                keyQuote: { type: "string", description: "关键引用内容" }
+                keyQuote: { type: "string", description: "关键引用内容" },
+                rawContent: { type: "string", description: "原始来源内容快照（关键段落全文或摘要，大内容时只存摘要）" },
+                snapshotPath: { type: "string", description: "快照保存路径（如 artifacts/{runId}/snapshots/{sourceId}.txt）" },
+                contentHash: { type: "string", description: "原始内容 hash（用于完整性校验，格式：长度+前50字符，不引入 crypto 依赖）" }
               }
             }
           }
@@ -439,6 +442,16 @@ const DS_SCHEMA = {
             }
           }
         }
+      }
+    },
+    scoringIntegrity: {
+      type: "object",
+      description: "评分完整性自检",
+      required: ["usesAnchor", "hasUncertaintyRange"],
+      properties: {
+        usesAnchor: { type: "boolean", description: "是否使用了评分锚点" },
+        hasUncertaintyRange: { type: "boolean", description: "是否标注不确定性范围" },
+        anchorDefinitions: { type: "array", items: { type: "string" }, description: "各维度锚点定义" }
       }
     },
     actionRecommendations: {
@@ -808,9 +821,15 @@ const RA_BRANCH_PROMPT = `# Subagent 任务：单 MECE 分支独立研究（RA B
    - 深度检查：关键假设是否有 ≥2 个独立来源交叉验证？
    - 盲区检查：是否有明显的搜索方向遗漏？（如：只搜了中文来源，未搜英文来源；只搜了正面信息，未搜反面证据）
    - 置信度检查：标注为"高置信度"的结论是否真的经得起推敲？
+   - 评分一致性检查：检查以下内容：① 评分锚点是否已定义（每个数字评分是否有明确的操作定义？）② 同维度关键数据点是否有 2+ 独立来源且数据一致？③ 跨分支是否存在评分差异（如分支 A 和分支 B 对同一维度给出不同评分），如有则标注差异来源
    如果任一项未通过，回到步骤 1 补充搜索后再检查。最多循环 2 次。
    如果 2 次循环后仍不足，标注"信息不足"并说明已尝试的搜索方向。
 8. **框架假设验证（frameworkAssumptionValidation）**：从上下文中的 ISSUE_TREE 和 UNCERTAINTY_LIST 读取与该分支相关的框架假设，对每个假设用 search-gateway 搜索验证，标注 CONFIRMED（2+来源验证确认）/ CHALLENGED（证据挑战框架假设）/ UNCERTAIN（证据不足无法判断）。每个假设标注 evidence + sources。
+9. **原始来源快照保存（SYS-7）**：每个关键数据点（benchmark 数据、价格、指标、统计数据等）必须保存原始来源快照：
+   - 使用 web_fetch 抓取来源页面后，将原始内容（或关键段落）写入 snapshot 文件，路径格式：\`artifacts/{runId}/snapshots/{sourceId}.txt\`
+   - 快照文件内容格式：第 1 行 URL，第 2 行抓取时间戳（ISO 8601），第 3 行起为原始内容或关键段落
+   - 记录 \`snapshotPath\`（快照文件路径）和 \`contentHash\`（完整性校验，取原始内容长度+前 50 字符拼接，如 \`"1234_这是原始内容的前50个字符..."\`，不引入 crypto 模块）
+   - 如果原始内容过大（>5000 字符），存入摘要（≤500 字符关键段落）并标注"已截断"
 
 ## 约束（Don't）
 - 只研究分配给本分支的假设，不越界研究其他分支的内容
@@ -983,6 +1002,27 @@ const DS_PROMPT = `你是 OPC 顾问公司的领域专家（Domain Specialist, P
 - 推测：纯专业判断，无数据支撑
 
 严格区分"数据驱动结论"和"专业判断"，不混淆两者。
+
+## 量化评分锚点标准
+
+**原则**：评分必须基于可验证的锚点定义，避免伪精确性。每个评分维度的分数必须有操作定义支撑，而非直觉判断。
+
+### 5 级评分锚点
+
+| 分数 | 操作定义 | 示例 |
+|------|---------|------|
+| 5.0 | 所有关键指标均可被 2+ 独立来源量化验证，数据一致，结论无争议 | 行业标准 benchmark 数据 + 官方财报数据交叉验证一致 |
+| 4.0 | 大部分关键指标可被 2+ 来源验证，少数指标为单一来源但来源可靠 | 官方数据 + 行业报告一致，但细分维度仅单一来源 |
+| 3.0 | 核心指标有单一可靠来源支撑，部分数据为行业惯例推断 | 官方数据为主，但缺乏第三方交叉验证 |
+| 2.0 | 数据主要来自非权威来源或推理，存在明显不确定性 | 行业媒体报道 + 分析推理，无官方数据验证 |
+| 1.0 | 纯推测或单一低可靠性来源，无法验证 | 论坛讨论 / 个人博客 / 无数据支撑的推测 |
+
+### 评分要求
+
+1. **锚点定义**：每个评分维度必须定义 3-4 个可观察的锚点条件，说明在该维度上什么构成"高"和"低"（通用模板：数据来源类型 + 验证方式 + 一致性程度 + 时效性）
+2. **不确定性范围**：每个评分必须标注不确定性范围（如 ±0.5），说明评分依据（如"基于 3 个来源，其中 2 个一致，1 个偏差 0.8"）
+3. **加权声明**：多维度评分时，必须声明加权方式（如"市场成熟度 40% + 技术可行性 30% + 竞争格局 30%"），不使用默认简单平均
+4. **评分依据追溯**：每个维度的评分必须附一句话依据（如"基于 GitHub 星数趋势 + 行业报告预测"）
 
 ## 职责边界
 
