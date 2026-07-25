@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "topic": "LLM 推理框架发展综述与选型决策",
+    "createdAt": "2026-07-23T00:00:00Z",
+    "version": "v1",
+    "runId": "opc-dr-example-llm-inference"
+  },
+  "background": "用户是 LLM 推理框架领域初学者（Python 开发者，无 CUDA 经验），希望系统了解 LLM 推理框架的发展历史、各框架特点与优势（vLLM/SGLang 重点讲解，覆盖全领域不局限于某几个框架），并得到选型决策建议。团队规模 3-5 人，预算有限，3 个月内部署上线，风险偏好保守。",
+  "objective": "产出一份适合初学者的 LLM 推理框架发展综述与选型决策报告：从基础概念讲起，覆盖全领域发展脉络、主流框架架构特点（vLLM/SGLang 重点）、性能对比、生态部署，最终给出选型决策建议和实施路线图，所有结论附可追溯链接。",
+  "taskType": "L2",
+  "decisionContext": {
+    "decisionQuestion": "初学者 Python 团队（3-5 人，预算有限，3 月内部署）应选择哪个 LLM 推理框架作为生产部署首选？",
+    "successCriteria": "3 个月内从零到生产部署；框架学习曲线可接受（Python 开发者）；稳定性优先于极致性能；社区活跃、文档完善；总拥有成本在预算内。",
+    "riskAppetite": "conservative",
+    "constraints": "预算有限（单月推理服务成本 <$500）；团队无 CUDA 经验；需支持 1-4 GPU 小规模部署；3 个月时间线；需兼容主流开源模型（Llama/Qwen/DeepSeek）。"
+  },
+  "subtasks": [
+    {
+      "id": "ST-1",
+      "title": "LLM 推理基础概念与发展脉络",
+      "description": "从初学者视角讲清 LLM 推理基础概念（自回归解码/KV cache/批处理），梳理 2019-2026 推理框架发展时间线，分析三轮瓶颈（内存->调度->架构债）的因果链。覆盖全领域不局限于某几个框架。",
+      "confidenceRequirement": "high",
+      "confidenceRationale": "核心技术事实，可查性高；作为报告基础层，重要性高。重要性 high × 可查性 high = 置信度 high。",
+      "factCheckability": "high",
+      "importance": "high",
+      "suggestedEngine": "gpt-researcher",
+      "parallelStrategy": "cross-engine-2"
+    },
+    {
+      "id": "ST-2",
+      "title": "主流框架架构设计对比（vLLM/SGLang 重点）",
+      "description": "系统对比主流 LLM 推理框架架构设计，覆盖全领域（vLLM/SGLang/TensorRT-LLM/TGI/LMDeploy/DeepSpeed-MII），vLLM 和 SGLang 重点深入。对比内存管理、调度策略、计算优化、架构风格、硬件支持，分析各框架设计哲学差异。",
+      "confidenceRequirement": "high",
+      "confidenceRationale": "架构事实可查证，技术对比是选型核心依据。重要性 high × 可查性 high = 置信度 high。",
+      "factCheckability": "high",
+      "importance": "high",
+      "suggestedEngine": "gpt-researcher",
+      "parallelStrategy": "cross-engine-2"
+    },
+    {
+      "id": "ST-3",
+      "title": "性能基准与吞吐延迟对比",
+      "description": "调研主流推理框架性能基准（吞吐/TTFT/ITL/并发），分析基准测试方法论与公平性问题，标注各框架在不同场景的相对优势，评估初学者场景（1-4 GPU/10-100 并发）的性能成本比。",
+      "confidenceRequirement": "high",
+      "confidenceRationale": "性能数字可查但基准方法论有争议，需多源交叉验证降低单源偏差。重要性 high × 可查性 high = 置信度 high。",
+      "factCheckability": "high",
+      "importance": "high",
+      "suggestedEngine": "gpt-researcher",
+      "parallelStrategy": "all-three"
+    },
+    {
+      "id": "ST-4",
+      "title": "生态、易用性与部署实践",
+      "description": "调研各框架生态成熟度（GitHub stars/贡献者/issue 响应/发布频率）、文档质量与开发者体验、部署复杂度与生产故障模式。从无推理框架经验的 Python 开发者视角评估。",
+      "confidenceRequirement": "medium",
+      "confidenceRationale": "生态指标可查但易用性/体验偏主观，可查性 medium。重要性 medium（辅助选型而非核心依据）。",
+      "factCheckability": "medium",
+      "importance": "medium",
+      "suggestedEngine": "storm",
+      "parallelStrategy": "single"
+    },
+    {
+      "id": "ST-5",
+      "title": "选型决策维度分析与实施路线图",
+      "description": "基于前 4 课题研究发现，从决策导向分析选型维度。针对初学者团队约束，分析各框架适配度，vLLM vs SGLang 深度对比，风险评估与缓解，3 月实施路线图。为 Stage 5 决策转化层提供输入。",
+      "confidenceRequirement": "high",
+      "confidenceRationale": "选型建议是关键决策输出，需高置信度。可查性 medium（部分依赖主观判断），但重要性 high 驱动高置信度。",
+      "factCheckability": "medium",
+      "importance": "high",
+      "suggestedEngine": "storm",
+      "parallelStrategy": "cross-engine-2"
+    }
+  ],
+  "budget": {
+    "limit_usd": 5,
+    "spent_usd": 0,
+    "currency": "USD"
+  },
+  "tier": "standard",
+  "opus_level": "normal"
+}

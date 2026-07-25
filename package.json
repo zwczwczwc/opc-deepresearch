@@ -1,0 +1,57 @@
+{
+  "name": "opc-deepresearch",
+  "version": "1.0.0",
+  "description": "OPC 顾问式深度调研系统 — 从模糊客户问题到可执行决策建议的闭环。5 阶段流程（方案设计 -> SL 框架对抗 -> 三引擎中间研究 -> RW 结论对抗 -> 决策转化），基于 Claude Code Workflow 实现 DAG 编排。",
+  "type": "module",
+  "main": "run-dag.js",
+  "scripts": {
+    "test": "python3 test_quality_gate.py && python3 test_decision_gate.py && node test/unit-test.js",
+    "test:quality": "python3 test_quality_gate.py",
+    "test:decision": "python3 test_decision_gate.py",
+    "test:unit": "node test/unit-test.js",
+    "test:integration": "bash integration_test.sh"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "keywords": [
+    "deep-research",
+    "consulting",
+    "decision-support",
+    "adversarial-validation",
+    "research-automation",
+    "claude-code",
+    "gitops",
+    "methodology"
+  ],
+  "author": "OPC Consulting",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/zwczwczwc/opc-deepresearch"
+  },
+  "homepage": "https://github.com/zwczwczwc/opc-deepresearch#readme",
+  "files": [
+    "run-dag.js",
+    "workflow.js",
+    "stage1-workflow.js",
+    "stage3-workflow.js",
+    "stage3c-patch-workflow.js",
+    "schemas.js",
+    "prompts.js",
+    "quality-gate.py",
+    "decision-gate.py",
+    "auto-scorer.py",
+    "stats-compute.py",
+    "conclusion-reproducibility-check.py",
+    "n-rollout-runner.sh",
+    "integration_test.sh",
+    "etd-checklist.json",
+    "reviewer-checklist.json",
+    "structured_output.json",
+    "SKILL.md",
+    "docs/",
+    "examples/",
+    "requirements.txt"
+  ]
+}

@@ -1,0 +1,31 @@
+# OPC DeepResearch — Python Dependencies
+# =====================================
+# All dependencies are optional. The core Python scripts use only the
+# Python standard library and degrade gracefully when optional packages
+# are not installed.
+#
+# Install all optional dependencies:
+#   pip install -r requirements.txt
+#
+# Install only core (no extra packages needed):
+#   (nothing to install — standard library only)
+#
+# =====================================
+
+# ── Optional: Quality Gate (Stage 3b) ─────────────────────────────────
+# quality-gate.py uses hyperresearch for cite-check + lint + independence
+# audit. Without it, quality-gate.py runs in degraded mode (standard
+# library fallback for basic validation).
+hyperresearch>=0.1.0          # cite-check + lint + independence audit
+
+# ── Optional: Decision Gate (Stage 5) ─────────────────────────────────
+# decision-gate.py uses pyDecision for AHP weight calculation + TOPSIS
+# ranking. Without it, the MCDA quantitative ranking step is skipped
+# (scaffold mode still works for Cynefin diagnosis + EtD assessment).
+pyDecision>=2.0.0             # AHP + TOPSIS multi-criteria decision analysis
+
+# ── Core Dependencies: None ───────────────────────────────────────────
+# All Python scripts (quality-gate.py, decision-gate.py, auto-scorer.py,
+# stats-compute.py, conclusion-reproducibility-check.py) work with the
+# Python 3.11+ standard library alone. The optional packages above
+# enhance specific quality-gating and decision-analysis features.

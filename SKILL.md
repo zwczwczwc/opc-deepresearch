@@ -14,6 +14,88 @@ description: OPC 顾问方法论驱动的对抗式深度调研。5 阶段流程�
 - 需要结构化报告 + 完整引用链 + 对抗验证的深度研究课题
 - 战略决策、技术选型、市场分析、可行性评估等需要多视角验证的课题
 
+## 运行模式选择
+
+OPC DeepResearch 提供两种运行模式，对应不同的场景需求。两者**完全分离**，不混合使用——不在 `run-dag.js` 一键流程内插入 teammate 辩论。
+
+### 两种模式定义
+
+| 模式 | 执行方式 | 核心机制 | 质量基线 | 可复现性 |
+|------|---------|---------|---------|---------|
+| **纯 DAG 模式** | `run-dag.js` 一键 CLI | Workflow parallel + pipeline，确定性执行 | ~80% | 高（同条件可重复） |
+| **teammate SOP 模式** | Leader 主会话手动 spawn adversarial-debater，多轮 SendMessage 辩论 | Stage 1 SL 框架对抗 + Stage 3 RW 结论对抗（3 对 3 双向辩论） | ~95% | 低（多轮辩论有随机性，不可复现） |
+
+**纯 DAG 模式**是开源默认入口。`run-dag.js` 将 5 环节串联为单次 CLI 调用，用户无需了解 Leader/teammate/SendMessage 机制即可获得完整报告。流程确定性强，同条件（固定 seed）可重复产出，适合 CI 集成和自动化验证。
+
+**teammate SOP 模式**是 OPC 生产增强。在纯 DAG 的 Stage 2 核心研究引擎之上，外挂 Stage 1 和 Stage 3 的 teammate 多轮辩论，通过实时质疑/反驳/回应恢复 SAST 辩论环节（纯 DAG 的 parallel 替代多轮辩论，损失了涌现深度）。本文档其余部分（Stage 0-4）即为 teammate SOP 模式的完整执行流程，包括端到端操作细节和产出格式。
+
+### 何时用哪个
+
+核心判断基于 OPC 第一性原理：**顾问价值 = 决策建议质量（内容） + 沟通叙事（结构）**。当"决策建议质量"优先于"可复现性"时用 teammate SOP；反之用纯 DAG。
+
+| 场景 | 推荐模式 | 理由（第一性原理） |
+|------|---------|------------------|
+| 开源用户首次试用 | 纯 DAG | 可复现、低门槛、无需 Leader 介入 |
+| CI/自动化验证 | 纯 DAG | 确定性、可审计、无人工干预 |
+| 快速基线产出 | 纯 DAG | 30-60 分钟，~80% 质量 |
+| OPC 生产决策建议 | teammate SOP | 多轮辩论涌现深度，框架对抗价值高 |
+| 高 stakes 决策（战略/投资） | teammate SOP | 决策建议质量优先于可复现性 |
+| 需要可复现性对比（N-rollout 研究） | 纯 DAG | teammate 多轮有随机性，不可复现 |
+
+### 纯 DAG 模式执行
+
+纯 DAG 模式通过 Claude Code Workflow 工具调用 `run-dag.js`（非 `node` 直接执行，因 run-dag.js 是 Workflow 脚本，依赖 Workflow 运行时）：
+
+```javascript
+Workflow({
+  scriptPath: '/home/Projecrt/opc-deepresearch/run-dag.js',
+  args: {
+    question: '你的课题',
+    researchPlan: { /* research-plan.json 对象，或用 researchPlanPath 传文件路径 */ },
+    runId: 'opc-dr-<timestamp>',
+    tier: 'standard',          // light/standard/deep
+    enableDebate: false,       // 预留，当前固定 false
+    maxStage2Retries: 1
+  }
+})
+```
+
+非交互模式可传 `researchPlanPath` 指向已有 research-plan.json（参考 `examples/research-plan-example.json`）。产出位于 `/tmp/shared/opc-output/report-{runId}.md`（裁决元报告格式）。详细架构和参数说明见 `/home/Projecrt/opc-deepresearch/docs/ARCHITECTURE.md`。
+
+### teammate SOP 模式执行
+
+本文档后续章节（Stage 0-4）为 teammate SOP 模式的完整执行流程。核心步骤：
+
+- **Stage 0**：方案设计 + 多轮反问。本模式下 Stage 0 为阻塞式多轮反问（OPC 差异化），区别于纯 DAG 模式的非交互方案生成。
+- **Stage 1 SL 框架对抗**：Leader spawn 3 adversarial-debater（sl-debater-1/2/3，差异化视角：乐观/悲观/中性），2 轮 SendMessage 辩论，Leader 裁决合并产出 `sl-merged-framework.md`。完整 SOP 见 `teammate-debate-design.md` 第 1 节。
+- **Stage 2 中间研究**：调用 `workflow.js` 三引擎执行（与纯 DAG 模式共享核心研究引擎）。
+- **Stage 3 RW 结论对抗**：Leader spawn 3 adversarial-debater（rw-qr1/rw-da/rw-premortem，差异化视角：Blue Team/DA/Pre-mortem），2 轮辩论，Leader 裁决产出 `final-report.md`。完整 SOP 见 `teammate-debate-design.md` 第 2 节。
+
+teammate SOP 产出的 `sl-merged-framework.md` / `final-report.md` 格式与纯 DAG 一致，可衔接后续 Stage 5（决策转化）。
+
+### 产出对比（基于 T7 端到端验证）
+
+| 维度 | 纯 DAG（T7） | teammate SOP（v3） | 关键差异 |
+|------|-----------|------------------|---------|
+| 报告篇幅 | 411 行 | 903 行 | v3 含教育章节、Future Outlook、4 个附录，T7 为裁决元报告 |
+| 引用体系 | cite_pairs=0 | cite_pairs=0 | 两者共享同一缺陷：[Sn] 结构化引用在 RW 裁决规则下未生效 |
+| 推理严谨性 | **高**（裁决透明，置信度降级，门控驱动） | 中（过度自信，隐含假设未检验） | T7 多审查者对抗显著提升校准度 |
+| 覆盖全面性 | 中（非自包含，依赖基础报告） | **高**（自包含完整研究产品） | v3 可独立阅读，T7 需同时持有基础报告 |
+| 对抗透明度 | **高**（37 项 Revision Log，15 项风险登记） | 中（对抗痕迹集中在报告末尾） | T7 对抗元素贯穿全文 |
+| 文档类型 | 裁决元报告 | 独立研究产品 | 满足不同读者需求 |
+
+**两者满足不同需求**：纯 DAG 适合决策支持场景（诚实标注风险和不确定性），teammate SOP 适合独立研究产品交付（完整覆盖 + 自包含）。T7 的推理严谨性提升来自纯 DAG 的并行审查->交叉验证->裁决合成流水线，而非内容量增加。
+
+### `--enable-debate` 开关说明
+
+`run-dag.js` 的 `--enable-debate` 参数当前为预留接口（仅 log 占位），原因如下：
+
+- Workflow 内 `agent()` 是调用-返回模型，无法做多轮 SendMessage 往返（"no intra-run lateral channel"，Agent H 查证确认）
+- 外挂 teammate 辩论要求在 Leader 主会话 spawn 命名 agent 并手动协调轮次，这是 Workflow 脚本无法自动触发的
+- 完全分离方案下，该开关**不启用混合模式**，仅作为未来扩展预留
+
+当前如需 teammate 辩论增强，手动执行本 SOP（见上"teammate SOP 模式执行"）。
+
 ## Prerequisites
 
 | 依赖 | 说明 |
@@ -121,7 +203,6 @@ Stage 4: 输出
    - 每子课题标注：置信度需求/事实可查性/重要性/建议引擎/建议并行策略/预期产出
 
 3. **多轮反问（阻塞式，OPC 差异化）**：Leader 向用户展示方案，询问"这个调研方案可以吗？有需要调整的吗？"，用户提调整意见，Leader 修订，直到用户明确通过。主流产品（OpenAI/Gemini）是单次反问，OPC 做多轮。
-
 4. **用户明确通过后，产出 `research-plan.json`**：
 
 ```json

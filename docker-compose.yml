@@ -1,0 +1,131 @@
+# OPC DeepResearch — Full Stack Orchestration
+# ===========================================
+# This compose file defines the complete OPC deployment stack:
+#   1. opc-deepresearch  — OPC orchestration layer (run-dag.js entry)
+#   2. gpt-researcher     — GPT Researcher deep research engine (:8001)
+#   3. storm              — STORM perspective-guided research engine (:8004)
+#   4. dzhng              — dzhng/deep-research recursive engine (:8003)
+#   5. clawbot            — LLM API endpoint (:11434)
+#
+# Prerequisites:
+#   - Claude Code CLI installed and authenticated on host
+#   - Tailscale network for LLM backend connectivity (clawbot)
+#   - Docker Compose v2+
+#
+# Quick start:
+#   docker compose up -d
+#   docker compose run --rm opc node run-dag.js --question "你的课题" --tier standard
+#
+# Minimal stack (engines only, OPC runs on host):
+#   docker compose up -d gpt-researcher storm dzhng
+#   node run-dag.js --question "你的课题" --tier standard
+
+version: "3.9"
+
+services:
+  # ── OPC DeepResearch Orchestration ──────────────────────────────────
+  opc:
+    build: .
+    image: opc-deepresearch:1.0.0
+    container_name: opc-deepresearch
+    stdin_open: true
+    tty: true
+    environment:
+      - NODE_ENV=production
+      - PYTHONUNBUFFERED=1
+      # LLM endpoint (override if not using Tailscale clawbot)
+      - LLM_ENDPOINT=${LLM_ENDPOINT:-http://clawbot:11434/v1}
+    volumes:
+      # Mount CC CLI configuration and authentication
+      - ${HOME}/.claude:/home/node/.claude:ro
+      # Shared output directories
+      - /tmp/shared/opc-output:/tmp/shared/opc-output
+      - /tmp/shared/opc-deepresearch:/tmp/shared/opc-deepresearch
+      # Optional: mount custom research plans
+      - ${PWD}/research-plans:/app/research-plans:ro
+    depends_on:
+      - gpt-researcher
+      - storm
+      - dzhng
+      - clawbot
+    # OPC is run on-demand, not as a persistent service.
+    # Use: docker compose run --rm opc node run-dag.js [args]
+    profiles:
+      - full
+      - opc-only
+
+  # ── GPT Researcher Engine (:8001) ───────────────────────────────────
+  # Deep research via review-revision cycles + tree recursion.
+  # Source: https://github.com/assafelovic/gpt-researcher
+  gpt-researcher:
+    image: gpt-researcher/gpt-researcher:latest
+    container_name: opc-gpt-researcher
+    ports:
+      - "8001:8000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-dummy}
+      - RETRIEVER=${RETRIEVER:-tavily}
+      - TAVILY_API_KEY=${TAVILY_API_KEY:-}
+      # Point to shared LLM backend
+      - LLM_ENDPOINT=${LLM_ENDPOINT:-http://clawbot:11434/v1}
+    restart: unless-stopped
+    profiles:
+      - full
+      - engines
+
+  # ── STORM Engine (:8004) ────────────────────────────────────────────
+  # Perspective-guided multi-view research by Stanford OVAL.
+  # Source: https://github.com/stanford-oval/storm
+  storm:
+    image: stanfordoval/storm:latest
+    container_name: opc-storm
+    ports:
+      - "8004:8080"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-dummy}
+      - STORM_SEARCH_API_KEY=${STORM_SEARCH_API_KEY:-}
+      # Point to shared LLM backend
+      - LLM_ENDPOINT=${LLM_ENDPOINT:-http://clawbot:11434/v1}
+    restart: unless-stopped
+    profiles:
+      - full
+      - engines
+
+  # ── dzhng Engine (:8003) ────────────────────────────────────────────
+  # Single-agent recursive deep research loop.
+  # Source: https://github.com/dzhng/deep-research
+  dzhng:
+    image: dzhng/deep-research:latest
+    container_name: opc-dzhng
+    ports:
+      - "8003:3000"
+    environment:
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-dummy}
+      - SEARCH_API_KEY=${SEARCH_API_KEY:-}
+      # Point to shared LLM backend
+      - LLM_ENDPOINT=${LLM_ENDPOINT:-http://clawbot:11434/v1}
+    restart: unless-stopped
+    profiles:
+      - full
+      - engines
+
+  # ── LLM Backend (clawbot) ───────────────────────────────────────────
+  # Shared LLM API endpoint for all research engines.
+  # This is typically a remote service accessible via Tailscale.
+  # Uncomment and configure if you run a local LLM backend.
+  #
+  # clawbot:
+  #   image: your-llm-backend:latest
+  #   container_name: opc-clawbot
+  #   ports:
+  #     - "11434:11434"
+  #   restart: unless-stopped
+  #   profiles:
+  #     - full
+  #   # NOTE: clawbot.hermes.tailnet:11434 is the default remote endpoint.
+  #   # This service definition is a placeholder for local deployment.
+
+networks:
+  default:
+    name: opc-deepresearch-net
+    driver: bridge

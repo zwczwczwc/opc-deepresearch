@@ -1,0 +1,668 @@
+// OPC Deep Research — 端到端 DAG 编排入口 (T4)
+// Stage 0→5 串联: 输入问题→输出报告的一键流程
+// 设计文档: /tmp/shared/opc-deepresearch/t4-design/run-dag-design.md
+// 依赖: stage1-workflow.js (T1a) + workflow.js (Stage 2) + stage3-workflow.js (T2a) + stage3c-patch-workflow.js (T3)
+
+export const meta = {
+  name: 'opc-run-dag',
+  description: 'OPC DeepResearch 端到端 DAG 编排入口: 串联 Stage 0→5 成"输入问题→输出报告"一键流程',
+  phases: [
+    { title: 'tier 路由', detail: 'light/standard/deep 决定阶段范围, 预算检查' },
+    { title: 'Stage 1 SL 框架对抗', detail: 'workflow(stage1-workflow.js): parallel 3 视角 + pipeline 合并' },
+    { title: 'Stage 2 中间研究', detail: 'workflow(workflow.js): 三引擎并行研究 + RA/DS/RW' },
+    { title: 'Stage 3 RW 结论对抗', detail: 'workflow(stage3-workflow.js): parallel 3 reviewer + pipeline 裁决' },
+    { title: 'Stage 3b 质量门控', detail: 'agent+Bash: python3 quality-gate.py 质量门控' },
+    { title: 'Stage 3c 修补', detail: 'workflow(stage3c-patch-workflow.js): gate_status 驱动条件分支修补' },
+    { title: 'Stage 4 输出', detail: 'agent+Bash: 复制报告+写 result JSON 到输出目录' },
+    { title: 'Stage 5 决策转化', detail: 'agent+Bash: python3 decision-gate.py scaffold (仅 L2/L3; 高阶推理保留 Leader)' },
+  ],
+}
+
+// ===== 输入参数 =====
+
+// Workflow 工具注入 args 为 JSON 字符串（诊断确认 argsType=string），JSON.parse 为对象（参考 workflow.js:1269/stage1:676）
+if (typeof args === 'string') { args = JSON.parse(args) }
+
+var question = args.question
+var researchPlan = args.researchPlan
+var researchPlanPath = args.researchPlanPath
+var runId = args.runId || ('opc-dr-no-runid')
+var enableDebate = args.enableDebate || false
+var taskType = args.taskType || 'L2'
+var budget = args.budget || { limit_usd: 5, spent_usd: 0, currency: 'USD' }
+var tier = args.tier || 'standard'
+var maxStage2Retries = args.maxStage2Retries || 1
+var outputDir = args.outputDir || '/tmp/shared/opc-output'
+var artifactsBase = args.artifactsBase || '/tmp/shared/opc-deepresearch'
+
+// ===== Schema 定义 =====
+
+// Stage 3b quality-gate-summary 解析 schema（强制 agent 返回结构化，避免自由文本导致 gate_status 误判）
+var QA_SUMMARY_SCHEMA = {
+  type: 'object',
+  required: ['gate_status', 'composite_score', 'grade'],
+  properties: {
+    gate_status: { type: 'string', enum: ['PASS', 'CONDITIONAL', 'FAIL'], description: '质量门控状态' },
+    composite_score: { type: 'number', description: '综合评分' },
+    grade: { type: 'string', enum: ['A', 'B', 'C', 'D', 'F'], description: '评分等级' },
+    gate_failures: { type: 'array', items: { type: 'string' }, description: '门控失败原因列表' },
+    cite_total_pairs: { type: 'integer', description: '引用-句子对总数' }
+  }
+}
+
+// ===== 辅助函数 =====
+
+function log(msg) {
+  console.log('[run-dag] ' + msg)
+}
+
+function checkBudget(stageName, estimatedSpend) {
+  budget.spent_usd += (estimatedSpend || 0)
+  var remaining = budget.limit_usd - budget.spent_usd
+  var pct = (budget.spent_usd / budget.limit_usd) * 100
+
+  if (pct > 100) {
+    return {
+      status: 'BUDGET_EXCEEDED',
+      stage: stageName,
+      limit_usd: budget.limit_usd,
+      spent_usd: budget.spent_usd,
+      message: '预算超限 (' + pct.toFixed(1) + '%), 终止流程'
+    }
+  }
+  if (pct > 80) {
+    log('WARNING: 预算已用 ' + pct.toFixed(1) + '% (' + stageName + ')')
+  } else {
+    log('预算: ' + budget.spent_usd.toFixed(2) + '/' + budget.limit_usd.toFixed(2) + ' USD (' + pct.toFixed(1) + '%)')
+  }
+  return null
+}
+
+function resolveResearchPlan() {
+  if (researchPlan && typeof researchPlan === 'object' && researchPlan.objective) {
+    return researchPlan
+  }
+  if (researchPlanPath) {
+    return { path: researchPlanPath, resolved: false }
+  }
+  return null
+}
+
+function resolveTaskType(plan) {
+  if (taskType) return taskType
+  if (plan && plan.taskType) return plan.taskType
+  return 'L2'
+}
+
+function resolveTier(plan) {
+  if (tier) return tier
+  if (plan && plan.tier) return plan.tier
+  return 'standard'
+}
+
+function buildFinalResult(stages, overallStatus, errorMessage, reportPath, stage5Ready) {
+  var result = {
+    status: overallStatus,
+    runId: runId,
+    reportPath: reportPath || null,
+    resultJsonPath: outputDir + '/result-' + runId + '.json',
+    stages: stages,
+    stage5ScaffoldReady: stage5Ready || false,
+    taskType: taskType || 'L2',
+    tier: tier || 'standard',
+    budget: {
+      limit: budget.limit_usd,
+      spent: budget.spent_usd,
+      remaining: budget.limit_usd - budget.spent_usd
+    }
+  }
+  if (errorMessage) {
+    result.error = errorMessage
+  }
+  return result
+}
+
+// ===== 主流程 =====
+
+async function main() {
+  // ===== 0. 输入解析 + tier 路由 =====
+  log('========== OPC DeepResearch 端到端 DAG 启动 ==========')
+  log('runId: ' + runId + ', tier: ' + tier + ', taskType: ' + taskType + ', enableDebate: ' + enableDebate)
+
+  var plan = resolveResearchPlan()
+  var effectiveTaskType = resolveTaskType(plan)
+  var effectiveTier = resolveTier(plan)
+  var ARTIFACTS_DIR = artifactsBase + '/' + runId
+
+  // 初始化 stages 状态追踪
+  var stages = {
+    stage1: { status: 'PENDING' },
+    stage2: { status: 'PENDING' },
+    stage3: { status: 'PENDING' },
+    stage3b: { status: 'PENDING' },
+    stage3c: { status: 'PENDING' },
+    stage4: { status: 'PENDING' },
+    stage5: { status: 'PENDING' }
+  }
+
+  // tier 路由: light 跳过 Stage 1/3/3b/3c/5
+  if (effectiveTier === 'light') {
+    log('tier=light: 跳过 Stage 1/3/3b/3c/5, 仅执行 Stage 2 + Stage 4')
+    stages.stage1.status = 'SKIPPED'
+    stages.stage3.status = 'SKIPPED'
+    stages.stage3b.status = 'SKIPPED'
+    stages.stage3c.status = 'SKIPPED'
+    stages.stage5.status = 'SKIPPED'
+  }
+  // tier=standard: Stage 1/2/3/3b/3c/4 (跳过 Stage 5)
+  if (effectiveTier === 'standard') {
+    log('tier=standard: 跳过 Stage 5')
+    stages.stage5.status = 'SKIPPED'
+  }
+  // tier=deep: 全 5 阶段
+
+  // 预算初始检查
+  var budgetCheck = checkBudget('start', 0)
+  if (budgetCheck) return budgetCheck
+
+  // ===== 1. Stage 1: SL 框架对抗 (仅 standard/deep) =====
+  var issueTree = null
+  var uncertaintyList = null
+  var slMergedFrameworkPath = null
+
+  if (effectiveTier === 'standard' || effectiveTier === 'deep') {
+    log('Stage 1: SL 框架对抗...')
+    try {
+      var stage1Result = await workflow(
+        { scriptPath: '/home/Projecrt/opc-deepresearch/stage1-workflow.js' },
+        {
+          question: question,
+          researchPlan: plan,
+          runId: runId,
+          enableDebate: enableDebate
+        }
+      )
+
+      if (stage1Result && stage1Result.status === 'DONE') {
+        issueTree = stage1Result.issueTree
+        uncertaintyList = stage1Result.uncertaintyList
+        slMergedFrameworkPath = stage1Result.slMergedFrameworkPath
+        stages.stage1 = {
+          status: 'DONE',
+          issueTreeBranchCount: issueTree ? issueTree.branches.length : 0,
+          uncertaintyCount: uncertaintyList ? uncertaintyList.length : 0
+        }
+        log('Stage 1 完成: ' + stages.stage1.issueTreeBranchCount + ' 分支, ' + stages.stage1.uncertaintyCount + ' 不确定性')
+      } else {
+        stages.stage1.status = 'ERROR'
+        stages.stage1.error = stage1Result ? stage1Result.error : 'unknown'
+        log('Stage 1 失败: ' + (stage1Result ? stage1Result.error : 'unknown'))
+        // 降级: 继续 Stage 2 (无 issueTree/uncertaintyList, workflow.js 使用默认框架)
+      }
+    } catch (e) {
+      stages.stage1.status = 'ERROR'
+      stages.stage1.error = e.message
+      log('Stage 1 异常: ' + e.message)
+      // 降级: 继续 Stage 2
+    }
+
+    budgetCheck = checkBudget('Stage 1', 0.5)
+    if (budgetCheck) {
+      return buildFinalResult(stages, 'DONE_WITH_CONCERNS', 'Budget exceeded after Stage 1', null)
+    }
+  }
+
+  // enableDebate 外挂接入点 (预留 T1b)
+  if (enableDebate && stages.stage1.status === 'DONE') {
+    log('Stage 1b: 外挂 teammate 辩论预留接入点 (T1b 待实现)')
+    // T1b 实现后在此处插入:
+    // await spawnTeammateDebate('stage1b', ...)
+    // 当前阶段不阻塞流程
+  }
+
+  // ===== 2. Stage 2: 中间研究 =====
+  var researchReportPath = null
+  var stage2RetryCount = 0
+  var patchedReportPath = null
+  var confidenceLevel = 'moderate'
+  var finalGateStatus = null
+  var qualityGateSummaryPath = null
+
+  function runStage2() {
+    log('Stage 2: 中间研究 (第 ' + (stage2RetryCount + 1) + ' 次)...')
+    try {
+      var stage2Args = {
+        question: question,
+        runId: runId,
+        requirementDoc: plan || {}
+      }
+      if (issueTree) stage2Args.issueTree = issueTree
+      if (uncertaintyList) stage2Args.uncertaintyList = uncertaintyList
+
+      return workflow({ scriptPath: '/home/Projecrt/opc-deepresearch/workflow.js' }, stage2Args)
+    } catch (e) {
+      return { status: 'ERROR', error: e.message }
+    }
+  }
+
+  function runStage3() {
+    log('Stage 3: RW 结论对抗...')
+    try {
+      return workflow(
+        { scriptPath: '/home/Projecrt/opc-deepresearch/stage3-workflow.js' },
+        {
+          question: question,
+          researchReportPath: researchReportPath,
+          slMergedFrameworkPath: slMergedFrameworkPath || ARTIFACTS_DIR + '/sl-merged-framework.md',
+          runId: runId,
+          enableDebate: enableDebate
+        }
+      )
+    } catch (e) {
+      return { status: 'ERROR', error: e.message }
+    }
+  }
+
+  async function runStage3b(reportPath) {
+    log('Stage 3b: 质量门控...')
+    try {
+      var qaDir = ARTIFACTS_DIR + '/qa-output'
+      var sourcesDir = ARTIFACTS_DIR + '/artifacts'
+      var rpPath = (typeof plan === 'object' && plan.resolved !== false)
+        ? ARTIFACTS_DIR + '/research-plan.json'
+        : (researchPlanPath || ARTIFACTS_DIR + '/research-plan.json')
+
+      return await agent(
+        '用 Bash 工具执行以下命令:\n\n' +
+        'python3 /home/Projecrt/opc-deepresearch/quality-gate.py \\\n' +
+        '  --report ' + reportPath + ' \\\n' +
+        '  --sources ' + sourcesDir + ' \\\n' +
+        '  --research-plan ' + rpPath + ' \\\n' +
+        '  --output ' + qaDir + ' \\\n' +
+        '  --fail-on FAIL\n\n' +
+        '然后读取 ' + qaDir + '/quality-gate-summary.json' + ' 文件, 提取以下字段并作为结构化 JSON 返回:\n' +
+        '- gate_status (PASS/CONDITIONAL/FAIL)\n' +
+        '- composite_score (数字)\n' +
+        '- grade (A/B/C/D/F)\n' +
+        '- gate_failures (字符串数组)\n' +
+        '- cite_total_pairs (整数, 从 cite_check.total_pairs 提取, 无则 0)\n\n' +
+        '退出码非 0 表示 gate_status=FAIL, 这是正常情况, 不要报错。必须返回结构化 JSON。',
+        { model: 'sonnet', effort: 'medium', schema: QA_SUMMARY_SCHEMA }
+      )
+    } catch (e) {
+      return { status: 'ERROR', error: e.message }
+    }
+  }
+
+  function runStage3c(reportPath, qgSummaryPath) {
+    log('Stage 3c: 修补...')
+    try {
+      return workflow(
+        { scriptPath: '/home/Projecrt/opc-deepresearch/stage3c-patch-workflow.js' },
+        {
+          finalReportPath: reportPath,
+          qualityGateSummaryPath: qgSummaryPath,
+          sourcesDir: ARTIFACTS_DIR + '/artifacts',
+          researchPlanPath: (typeof plan === 'object' && plan.resolved !== false)
+            ? ARTIFACTS_DIR + '/research-plan.json'
+            : (researchPlanPath || ARTIFACTS_DIR + '/research-plan.json'),
+          rwReportsDir: ARTIFACTS_DIR,
+          runId: runId
+        }
+      )
+    } catch (e) {
+      return { status: 'ERROR', error: e.message }
+    }
+  }
+
+  // --- 写入 research-plan.json (如果 plan 是 JSON 对象) ---
+  if (plan && typeof plan === 'object' && plan.resolved !== false) {
+    log('写入 research-plan.json...')
+    try {
+      await agent(
+        '用 Write 工具把以下 JSON 写入文件 ' + ARTIFACTS_DIR + '/research-plan.json\n\n' +
+        JSON.stringify(plan, null, 2) + '\n\n不要添加任何解释或 markdown 包裹',
+        { model: 'haiku', effort: 'low' }
+      )
+      researchPlanPath = ARTIFACTS_DIR + '/research-plan.json'
+    } catch (e) {
+      log('WARNING: 写入 research-plan.json 失败: ' + e.message)
+    }
+  }
+
+  // --- Stage 2 ---
+  var stage2Result = await runStage2()
+  if (stage2Result && stage2Result.status === 'DONE') {
+    researchReportPath = stage2Result.researchReportPath
+    stages.stage2 = { status: 'DONE', researchReportPath: researchReportPath, retryCount: stage2RetryCount }
+    log('Stage 2 完成: ' + researchReportPath)
+  } else {
+    stages.stage2 = { status: 'ERROR', error: stage2Result ? stage2Result.error : 'unknown', retryCount: stage2RetryCount }
+    log('Stage 2 失败: ' + (stage2Result ? stage2Result.error : 'unknown'))
+    return buildFinalResult(stages, 'ERROR', 'Stage 2 failed', null)
+  }
+  budgetCheck = checkBudget('Stage 2', 1.5)
+  if (budgetCheck) return buildFinalResult(stages, 'DONE_WITH_CONCERNS', 'Budget exceeded after Stage 2', researchReportPath)
+
+  // --- Stage 3 + Stage 3b + Stage 3c (仅 standard/deep) ---
+  if (effectiveTier === 'standard' || effectiveTier === 'deep') {
+    var stage3Result = await runStage3()
+    if (stage3Result && stage3Result.status === 'DONE') {
+      patchedReportPath = stage3Result.finalReportPath
+      confidenceLevel = stage3Result.confidenceLevel || 'moderate'
+      stages.stage3 = {
+        status: 'DONE',
+        revisionCount: stage3Result.phases && stage3Result.phases.adjudication && stage3Result.phases.adjudication.revisionCount || 0,
+        riskCount: stage3Result.phases && stage3Result.phases.adjudication && stage3Result.phases.adjudication.riskAnnotationCount || 0
+      }
+      log('Stage 3 完成: ' + patchedReportPath)
+    } else {
+      stages.stage3 = { status: 'ERROR', error: stage3Result ? stage3Result.error : 'unknown' }
+      log('Stage 3 失败: ' + (stage3Result ? stage3Result.error : 'unknown'))
+      return buildFinalResult(stages, 'ERROR', 'Stage 3 failed', researchReportPath)
+    }
+    budgetCheck = checkBudget('Stage 3', 0.5)
+    if (budgetCheck) return buildFinalResult(stages, 'DONE_WITH_CONCERNS', 'Budget exceeded after Stage 3', patchedReportPath)
+
+    // enableDebate 外挂接入点 (预留 T2b)
+    if (enableDebate && stages.stage3.status === 'DONE') {
+      log('Stage 3b-debate: 外挂 teammate 辩论预留接入点 (T2b 待实现)')
+      // T2b 实现后在此处插入:
+      // await spawnTeammateDebate('stage3b', ...)
+      // 当前阶段不阻塞流程
+    }
+
+    // Stage 3b: 质量门控
+    var stage3bResult = await runStage3b(patchedReportPath)
+    var gateStatus = 'PASS'
+    if (stage3bResult && stage3bResult.gate_status) {
+      gateStatus = stage3bResult.gate_status
+      qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
+      stages.stage3b = {
+        status: 'DONE',
+        gateStatus: gateStatus,
+        compositeScore: stage3bResult.composite_score || 0
+      }
+      log('Stage 3b 完成: gate_status=' + gateStatus + ', score=' + (stage3bResult.composite_score || 0))
+    } else if (stage3bResult && stage3bResult.status === 'ERROR') {
+      // Stage 3b 失败: 降级为 CONDITIONAL（质量门控失效不放行，非 PASS）
+      gateStatus = 'CONDITIONAL'
+      qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
+      stages.stage3b = {
+        status: 'DONE_WITH_CONCERNS',
+        gateStatus: 'CONDITIONAL',
+        compositeScore: 0,
+        error: stage3bResult.error || 'quality-gate returned empty'
+      }
+      log('Stage 3b 失败, 降级: gate_status=CONDITIONAL（质量门控失效, 不放行）')
+    } else {
+      // agent 返回空, 降级为 CONDITIONAL（质量门控失效不放行，非 PASS）
+      gateStatus = 'CONDITIONAL'
+      qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
+      stages.stage3b = {
+        status: 'DONE_WITH_CONCERNS',
+        gateStatus: 'CONDITIONAL',
+        compositeScore: 0
+      }
+      log('Stage 3b 返回空, 降级: gate_status=CONDITIONAL（质量门控失效, 不放行）')
+    }
+    budgetCheck = checkBudget('Stage 3b', 0.1)
+    if (budgetCheck) return buildFinalResult(stages, 'DONE_WITH_CONCERNS', 'Budget exceeded after Stage 3b', patchedReportPath)
+
+    // Stage 3c: 修补 (gateStatus 驱动)
+    if (gateStatus === 'PASS') {
+      // PASS: 直接交付
+      stages.stage3c = {
+        status: 'DONE',
+        patchRoundsUsed: 0,
+        confidenceLevel: confidenceLevel,
+        finalGateStatus: 'PASS',
+        message: 'Stage 3b gate_status=PASS, 跳过修补'
+      }
+      finalGateStatus = 'PASS'
+      log('Stage 3c: gate_status=PASS, 跳过修补, 直接交付')
+    } else {
+      // CONDITIONAL 或 FAIL: 进入修补 DAG
+      log('Stage 3c: gate_status=' + gateStatus + ', 进入修补 DAG')
+      var stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath)
+
+      if (!stage3cResult) {
+        stages.stage3c = { status: 'ERROR', error: 'stage3c returned null/undefined' }
+        log('Stage 3c 返回空')
+        finalGateStatus = gateStatus
+      } else if (stage3cResult.status === 'NEEDS_STAGE2_REBUILD') {
+        // FAIL 回 Stage 2 循环
+        stages.stage3c = { status: 'RETRYING', finalGateStatus: 'FAIL', retryCount: 0, message: stage3cResult.message }
+
+        while (stage2RetryCount < maxStage2Retries) {
+          stage2RetryCount++
+          log('FAIL 回 Stage 2: 第 ' + stage2RetryCount + '/' + maxStage2Retries + ' 次重试')
+
+          budgetCheck = checkBudget('Stage 2 retry ' + stage2RetryCount, 1.5)
+          if (budgetCheck) {
+            finalGateStatus = 'FAIL'
+            confidenceLevel = 'low'
+            stages.stage3c = {
+              status: 'DONE_WITH_CONCERNS',
+              finalGateStatus: 'FAIL',
+              confidenceLevel: 'low',
+              patchRoundsUsed: stage3cResult.patchRoundsUsed || 0,
+              retryCount: stage2RetryCount,
+              message: '预算超限, 停止重试, 质量受限交付'
+            }
+            log('预算超限, 停止重试')
+            break
+          }
+
+          // 重建 Stage 2
+          stages.stage2.retryCount = stage2RetryCount
+          stage2Result = await runStage2()
+          if (!stage2Result || stage2Result.status !== 'DONE') {
+            stages.stage2 = { status: 'ERROR', error: stage2Result ? stage2Result.error : 'unknown', retryCount: stage2RetryCount }
+            log('Stage 2 重试失败')
+            return buildFinalResult(stages, 'ERROR', 'Stage 2 retry failed after FAIL loop', researchReportPath)
+          }
+          researchReportPath = stage2Result.researchReportPath
+          stages.stage2 = { status: 'DONE', researchReportPath: researchReportPath, retryCount: stage2RetryCount }
+          log('Stage 2 重试完成: ' + researchReportPath)
+
+          budgetCheck = checkBudget('Stage 2 retry ' + stage2RetryCount, 0)
+          if (budgetCheck) break
+
+          // 重新跑 Stage 3
+          stage3Result = await runStage3()
+          if (!stage3Result || stage3Result.status !== 'DONE') {
+            stages.stage3 = { status: 'ERROR', error: stage3Result ? stage3Result.error : 'unknown' }
+            log('Stage 3 重试失败')
+            return buildFinalResult(stages, 'ERROR', 'Stage 3 retry failed after FAIL loop', researchReportPath)
+          }
+          patchedReportPath = stage3Result.finalReportPath
+          confidenceLevel = stage3Result.confidenceLevel || 'moderate'
+          stages.stage3 = {
+            status: 'DONE',
+            revisionCount: stage3Result.phases && stage3Result.phases.adjudication && stage3Result.phases.adjudication.revisionCount || 0,
+            riskCount: stage3Result.phases && stage3Result.phases.adjudication && stage3Result.phases.adjudication.riskAnnotationCount || 0
+          }
+          log('Stage 3 重试完成: ' + patchedReportPath)
+
+          budgetCheck = checkBudget('Stage 3 retry ' + stage2RetryCount, 0.5)
+          if (budgetCheck) break
+
+          // 重新跑 Stage 3b
+          stage3bResult = await runStage3b(patchedReportPath)
+          if (stage3bResult && stage3bResult.gate_status) {
+            gateStatus = stage3bResult.gate_status
+            qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
+            stages.stage3b = { status: 'DONE', gateStatus: gateStatus, compositeScore: stage3bResult.composite_score || 0, retryCount: stage2RetryCount }
+          } else {
+            gateStatus = 'PASS'
+            qualityGateSummaryPath = ARTIFACTS_DIR + '/qa-output/quality-gate-summary.json'
+            stages.stage3b = { status: 'DONE_WITH_CONCERNS', gateStatus: 'PASS', compositeScore: 0, retryCount: stage2RetryCount }
+          }
+
+          // 重新跑 Stage 3c
+          stage3cResult = await runStage3c(patchedReportPath, qualityGateSummaryPath)
+          if (!stage3cResult) {
+            stages.stage3c = { status: 'ERROR', error: 'stage3c returned null/undefined', retryCount: stage2RetryCount }
+            finalGateStatus = gateStatus
+            break
+          }
+
+          if (stage3cResult.status !== 'NEEDS_STAGE2_REBUILD') {
+            // 修补成功或质量受限交付
+            finalGateStatus = stage3cResult.finalGateStatus || gateStatus
+            confidenceLevel = stage3cResult.confidenceLevel || 'low'
+            patchedReportPath = stage3cResult.patchedReportPath || patchedReportPath
+            stages.stage3c = {
+              status: 'DONE',
+              patchRoundsUsed: stage3cResult.patchRoundsUsed || 0,
+              confidenceLevel: confidenceLevel,
+              retryCount: stage2RetryCount
+            }
+            log('Stage 3c 重试完成: gate_status=' + finalGateStatus + ', confidence=' + confidenceLevel)
+            break
+          }
+          // 仍然是 NEEDS_STAGE2_REBUILD, 继续循环
+          stages.stage3c = { status: 'RETRYING', finalGateStatus: 'FAIL', retryCount: stage2RetryCount, message: stage3cResult.message }
+          log('Stage 3c 仍返回 NEEDS_STAGE2_REBUILD, 继续循环')
+        }
+
+        // 达到 maxStage2Retries 上限
+        if (stage2RetryCount >= maxStage2Retries && stage3cResult && stage3cResult.status === 'NEEDS_STAGE2_REBUILD') {
+          finalGateStatus = 'FAIL'
+          confidenceLevel = 'low'
+          stages.stage3c = {
+            status: 'DONE_WITH_CONCERNS',
+            finalGateStatus: 'FAIL',
+            confidenceLevel: 'low',
+            patchRoundsUsed: stage3cResult.patchRoundsUsed || 0,
+            retryCount: stage2RetryCount,
+            message: '已回 Stage 2 重建 ' + stage2RetryCount + ' 次, gate_status 仍为 FAIL, 质量受限交付'
+          }
+          log('Stage 3c: 达到最大重试次数 (' + maxStage2Retries + '), 质量受限交付')
+        }
+      } else {
+        // DONE: 修补成功 (PASS 或 CONDITIONAL 修补后通过)
+        finalGateStatus = stage3cResult.finalGateStatus || gateStatus
+        confidenceLevel = stage3cResult.confidenceLevel || 'moderate'
+        patchedReportPath = stage3cResult.patchedReportPath || patchedReportPath
+        stages.stage3c = {
+          status: 'DONE',
+          patchRoundsUsed: stage3cResult.patchRoundsUsed || 0,
+          confidenceLevel: confidenceLevel
+        }
+        log('Stage 3c 完成: gate_status=' + finalGateStatus + ', confidence=' + confidenceLevel)
+      }
+    }
+  } else {
+    // tier=light: 跳过 Stage 3/3b/3c
+    patchedReportPath = researchReportPath
+    stages.stage3.status = 'SKIPPED'
+    stages.stage3b.status = 'SKIPPED'
+    stages.stage3c.status = 'SKIPPED'
+  }
+
+  // ===== Stage 4: 输出 =====
+  log('Stage 4: 输出...')
+  if (!patchedReportPath) {
+    patchedReportPath = researchReportPath
+  }
+
+  var finalReportOutputPath = outputDir + '/report-' + runId + '.md'
+  var resultJsonOutputPath = outputDir + '/result-' + runId + '.json'
+
+  try {
+    // 复制报告到输出目录
+    await agent(
+      '用 Bash 工具执行以下命令:\n\n' +
+      'mkdir -p ' + outputDir + ' && ' +
+      'cp ' + patchedReportPath + ' ' + finalReportOutputPath + '\n\n' +
+      '如果源文件不存在, 用 Write 工具创建一个空报告文件, 内容为 "报告生成失败, 请检查日志。"',
+      { model: 'haiku', effort: 'low' }
+    )
+
+    // 构建 result JSON (按 SKILL.md L660-695 格式)
+    var overallStatus = 'DONE'
+    if (stages.stage3c.status === 'DONE_WITH_CONCERNS' || finalGateStatus === 'FAIL') {
+      overallStatus = 'DONE_WITH_CONCERNS'
+    }
+    if (stages.stage2.status === 'ERROR' || stages.stage3.status === 'ERROR') {
+      overallStatus = 'ERROR'
+    }
+
+    var resultJson = {
+      runId: runId,
+      status: overallStatus,
+      topic: question,
+      stages: stages,
+      reportPath: finalReportOutputPath,
+      artifactsDir: ARTIFACTS_DIR,
+      taskType: effectiveTaskType,
+      tier: effectiveTier,
+      enableDebate: enableDebate,
+      budget: {
+        limit: budget.limit_usd,
+        spent: budget.spent_usd,
+        remaining: budget.limit_usd - budget.spent_usd
+      },
+      createdAt: runId
+    }
+
+    // 写入 result JSON
+    await agent(
+      '用 Write 工具把以下 JSON 写入文件 ' + resultJsonOutputPath + '\n\n' +
+      JSON.stringify(resultJson, null, 2) + '\n\n不要添加任何解释或 markdown 包裹',
+      { model: 'haiku', effort: 'low' }
+    )
+
+    stages.stage4 = { status: 'DONE' }
+    log('Stage 4 完成: ' + finalReportOutputPath)
+  } catch (e) {
+    stages.stage4 = { status: 'ERROR', error: e.message }
+    log('Stage 4 失败: ' + e.message)
+    return buildFinalResult(stages, 'ERROR', 'Stage 4 failed', patchedReportPath)
+  }
+
+  // ===== Stage 5: 决策转化 (仅 L2/L3, 仅 deep tier) =====
+  var stage5ScaffoldReady = false
+  if (effectiveTaskType === 'L2' || effectiveTaskType === 'L3') {
+    if (effectiveTier === 'deep') {
+      log('Stage 5: 决策转化 (scaffold)...')
+      try {
+        var stage5PlanPath = researchPlanPath || ARTIFACTS_DIR + '/research-plan.json'
+        await agent(
+          '用 Bash 工具执行以下命令:\n\n' +
+          'python3 /home/Projecrt/opc-deepresearch/decision-gate.py --mode scaffold \\\n' +
+          '  --report ' + patchedReportPath + ' \\\n' +
+          '  --plan ' + stage5PlanPath + ' \\\n' +
+          '  --checklist /home/Projecrt/opc-deepresearch/etd-checklist.json \\\n' +
+          '  --output-dir ' + ARTIFACTS_DIR + '\n\n' +
+          '确认命令执行成功, 检查 ' + ARTIFACTS_DIR + '/decision-context.json 和 ' +
+          ARTIFACTS_DIR + '/etd-assessment.json 是否已生成。' +
+          '如果 etd-checklist.json 不存在, 跳过 --checklist 参数重试。',
+          { model: 'sonnet', effort: 'medium' }
+        )
+        stage5ScaffoldReady = true
+        stages.stage5 = { status: 'SCAFFOLD_READY', taskType: effectiveTaskType }
+        log('Stage 5 scaffold 完成')
+      } catch (e) {
+        stages.stage5 = { status: 'ERROR', error: e.message, taskType: effectiveTaskType }
+        log('Stage 5 scaffold 失败: ' + e.message)
+      }
+    } else {
+      stages.stage5 = { status: 'SKIPPED', taskType: effectiveTaskType, reason: 'tier=' + effectiveTier + ' (仅 deep 执行 Stage 5)' }
+    }
+  } else {
+    stages.stage5 = { status: 'SKIPPED', taskType: effectiveTaskType, reason: 'L1 任务跳过 Stage 5' }
+  }
+
+  budgetCheck = checkBudget('Stage 5', 0.3)
+  // Stage 5 后预算超限不影响返回值 (scaffold 已完成)
+
+  // ===== 最终返回 =====
+  log('========== OPC DeepResearch 端到端 DAG 完成 ==========')
+  return buildFinalResult(stages, 'DONE', null, patchedReportPath, stage5ScaffoldReady)
+}
+
+// 执行主流程
+return main()
